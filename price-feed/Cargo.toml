@@ -1,0 +1,14 @@
+[package]
+name = "price-feed"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+redis = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
