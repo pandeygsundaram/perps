@@ -4,9 +4,15 @@ members = [
     "api-server",
     "matching-engine",
     "libs/redis-client", "libs/shared-types",
-    "ws-server",
+    "ws-server", "db-poller", "snapshoter", "price-feed", "libs/db",
 ]
 
 [workspace.dependencies]
 
 redis = { version = "0.27", features = ["tokio-comp", "streams"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+axum = { version = "0.8.9", features = ["ws"] }
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
+serde_json = "1"
