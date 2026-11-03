@@ -1,0 +1,40 @@
+services:
+  # 1. Core Financial Relational DB (Port 5432)
+  postgres:
+    image: postgres:16-alpine
+    container_name: perp-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: perp_db
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    restart: always
+
+  # 2. Time-Series OHLCV Candlestick DB (Port 5433)
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: perp-timescale
+    ports:
+      - "5433:5432" # Host port 5433 maps to container port 5432
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: perp_timescale
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+    restart: always
+
+  # 3. Redis Message Broker (Port 6379)
+  redis:
+    image: redis:7-alpine
+    container_name: perp-redis
+    ports:
+      - "6379:6379"
+    restart: always
+
+volumes:
+  pg_data:
+  timescale_data:
