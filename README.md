@@ -58,8 +58,8 @@ Local WebSocket: `ws://127.0.0.1:3001/ws` (override with `PORT` or `WS_ADDR`).
 The workstation demo uses these stable Cloudflare Tunnel endpoints:
 
 ```env
-API_URL=https://api.0xlocked.in
-WS_URL=wss://ws.0xlocked.in/ws
+API_URL=https://perps-api.0xlocked.in
+WS_URL=wss://perps-ws.0xlocked.in/ws
 ```
 
 The named tunnel `perp-workstation` forwards both hostnames to the private
