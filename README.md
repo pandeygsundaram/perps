@@ -55,19 +55,19 @@ WebSocket payloads in [ws-server/src/types.rs](ws-server/src/types.rs).
 Local API: `http://127.0.0.1:3000` (override with `API_ADDR`).
 Local WebSocket: `ws://127.0.0.1:3001/ws` (override with `PORT` or `WS_ADDR`).
 
-The workstation demo was published on 2026-12-18 at:
+The workstation demo uses these stable Cloudflare Tunnel endpoints:
 
 ```env
-API_URL=https://1c8b59ae108675.app.lhr.life
-WS_URL=wss://1c8b59ae108675.app.lhr.life/ws
+API_URL=https://api.0xlocked.in
+WS_URL=wss://ws.0xlocked.in/ws
 ```
 
-These temporary localhost.run URLs can rotate or expire. Confirm the current
-URL with the workstation operator before configuring a client. The workstation
-must remain awake and online. Its external gateway supplies CORS headers;
+The named tunnel `perp-workstation` forwards both hostnames to the private
+workstation gateway. Hostnames remain fixed across tunnel reconnects. The
+workstation must remain awake and online. Its gateway supplies CORS headers;
 the Rust API itself does not configure CORS. Production browser deployments
 should allow their frontend origins at the gateway. Database and Redis ports
-must remain private. The demo has simulated transfers disabled, so a newly
+remain private. Simulated transfers are disabled on this demo, so a newly
 registered account has no demo funding through the public API.
 
 ### Authentication and conventions
