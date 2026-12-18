@@ -1,165 +1,273 @@
-# Perpetual Exchange — Backend
+# Perpetual exchange backend
 
-A distributed perpetual futures exchange backend built in Rust. Designed as a modular,
-event-driven system where the API server and matching engine are completely separate
-services communicating asynchronously through Redis.
+The Axum API appends commands to Redis. The dispatcher forwards them to a single
+settlement task, which owns the balances, positions, and event sequence. A worker
+per market selects eligible resting orders in price-time order. Settlement then
+applies fills and passes the state and events to the acknowledgment task.
 
-## Tech Stack
+Redis commits the engine state, stream cursor, and events together. The API
+awaits a correlated reply on `engine:acks` for up to 10 seconds. Under a timeout,
+the command can still complete. Supply an `Idempotency-Key` header on mutations
+and reuse that key with the same body when retrying. Reusing a key with a
+different command returns an error.
 
-- **Axum** — HTTP API server
-- **Tokio** — async runtime
-- **Redis Streams** — async command queue (API → Engine)
-- **Redis PubSub** — ACK channel (Engine → API)
-- **PostgreSQL + SQLx** — persistent storage
-- **Rust Workspaces** — monorepo with shared types
+The DB poller projects `engine:events` into Postgres and candle aggregates into
+TimescaleDB. It acknowledges Redis after the writes succeed. HTTP history can
+lag behind an engine reply. Trade messages are available over WebSocket on
+`trades.<market>`.
 
----
+## Run locally
 
-## Architecture
+Start Redis, Postgres, and TimescaleDB with `docker compose up -d`. Use fresh
+databases for this schema or migrate data from the old SQLx schema before
+startup. The services synchronize the current SeaORM schema at startup.
 
-```
-Client
-  ↓ HTTP
-API Server
-  ↓ XADD engine:commands
-Redis Stream
-  ↓ XREAD
-Matching Engine
-  ↓ PUBLISH engine:acks
-Redis PubSub
-  ↓ SUBSCRIBE
-API Server
-  ↓ HTTP Response
-Client
+Set a random `JWT_SECRET` of at least 32 bytes for the API. See
+[the API environment example](api-server/.env.example) for connection defaults.
+To exercise demo deposits and withdrawals, set
+`ENABLE_SIMULATED_TRANSFERS=true` for the API on a local development instance.
 
-Matching Engine also:
-  ↓ XADD engine:events
-DB Writer Service (reads fills, balance changes, positions → persists to Postgres)
-```
+Run each service in its own terminal from the workspace root.
 
-### Matching Engine Internals
-
-```
-Main Thread
-  ├── owns global BALANCE map (user_id → Balance)
-  ├── owns global POSITION map (user_id → Positions)
-  ├── reads Redis stream in a loop
-  ├── validates commands (margin check etc)
-  └── dispatches to market workers via mpsc channels
-
-Market Worker (one per market, own thread)
-  ├── owns its Orderbook (bids BTreeMap, asks BTreeMap)
-  ├── receives OrderCommands from main thread
-  ├── runs matching loop on each new order
-  └── updates POSITION map on fills
+```sh
+cargo run -p matching-engine
+cargo run -p db-poller
+cargo run -p perp-rust
+cargo run -p ws-server
+cargo run -p price-feed
 ```
 
----
+`REDIS_URL` configures all services. Keep Redis private because its command
+stream also accepts internal market and funding commands. `MARKETS` configures
+the price feed and WebSocket relay. The default markets are BTCUSDT, SOLUSDC,
+and ETHUSDT. The price feed subscribes to the Binance USDⓈ-M market endpoint.
+[Binance WebSocket documentation](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Connect)
 
-## Workspace Structure
+## API
 
+The route definitions are in [api-server/src/app.rs](api-server/src/app.rs),
+request and engine response types in
+[libs/shared-types/src/exchange.rs](libs/shared-types/src/exchange.rs), and
+WebSocket payloads in [ws-server/src/types.rs](ws-server/src/types.rs).
+
+### Connection settings
+
+Local API: `http://127.0.0.1:3000` (override with `API_ADDR`).
+Local WebSocket: `ws://127.0.0.1:3001/ws` (override with `PORT` or `WS_ADDR`).
+
+The workstation demo was published on 2026-12-18 at:
+
+```env
+API_URL=https://1c8b59ae108675.app.lhr.life
+WS_URL=wss://1c8b59ae108675.app.lhr.life/ws
 ```
-perp-rust/
-├── api-server/         — Axum HTTP server, auth, routes, handlers
-├── matching-engine/    — Core matching engine, orderbook, position management
-└── libs/
-    ├── shared-types/   — Command and event types shared across services
-    └── redis-client/   — Shared Redis connection utility
+
+These temporary localhost.run URLs can rotate or expire. Confirm the current
+URL with the workstation operator before configuring a client. The workstation
+must remain awake and online. Its external gateway supplies CORS headers;
+the Rust API itself does not configure CORS. Production browser deployments
+should allow their frontend origins at the gateway. Database and Redis ports
+must remain private. The demo has simulated transfers disabled, so a newly
+registered account has no demo funding through the public API.
+
+### Authentication and conventions
+
+Send JSON bodies with `Content-Type: application/json`. `POST /signup` accepts
+`{"username":"alice","name":"Alice","password":"replace-with-a-strong-password"}`;
+`POST /login` accepts `{"username":"alice","password":"replace-with-a-strong-password"}`.
+Both return `{"data": <user object>, "token": "<JWT>"}` with HTTP 200.
+The JWT expires after 24 hours. There is no refresh-token or logout endpoint;
+log in again when needed. For every protected endpoint, send:
+
+```http
+Authorization: Bearer <JWT>
 ```
 
----
+Signup requires a nonblank username (up to 64 bytes), nonblank name (up to
+128 bytes), and password of 8–128 bytes. Duplicate usernames return 409.
+Amounts and prices are integer quote cents (e.g. `10000` means 100.00 quote
+units); quantities are whole contracts. `max_slippage` is in basis points
+(`100` = 1%). Default configured markets are `BTCUSDT`, `ETHUSDT`, `SOLUSDC`.
+Use these exact, case-sensitive market identifiers.
 
-## Order Types
+### Public HTTP endpoints
 
-- **Limit Order** — specify exact price, sits in orderbook until matched
-- **Market Order** — executes immediately at best available price, specify slippage tolerance
+| Method | Path | Body / response |
+| --- | --- | --- |
+| GET | `/` | Plain text `perp-rust` |
+| GET | `/health` | HTTP 200 with empty body; process health, not a full dependency readiness check |
+| POST | `/signup` | Signup body above; user object and token |
+| POST | `/login` | Login body above; user object and token |
+| GET | `/markets/{market}/depth` | `{symbol, bids: [{price, quantity}], asks: [{price, quantity}], timestamps}` |
+| GET | `/markets/{market}/candles/{interval}` | Latest 500 candle rows, newest first; intervals: `1s`, `1m`, `5m`, `15m`, `1h`, `4h`, `1d` |
 
-## Order Sides
+### Protected HTTP endpoints
 
-- **LONG** — buying, goes into bids side of orderbook
-- **SHORT** — selling, goes into asks side of orderbook
+Every route in this table requires a bearer token. Braces denote path
+parameters, not literal URL characters. Reads are scoped to the token's user.
 
----
+| Method | Path | Body / response |
+| --- | --- | --- |
+| GET | `/balance/equity` | Engine balance `{available, locked}` |
+| GET | `/equity/available` | Alias of `/balance/equity`, same response |
+| GET | `/balance/transactions` | Latest 200 ledger rows, newest first |
+| POST | `/balance/onramp` | `{"amount":10000}`; simulated deposit, requires `ENABLE_SIMULATED_TRANSFERS=true` |
+| POST | `/onramp` | Alias of `/balance/onramp` |
+| POST | `/balance/offramp` | `{"amount":10000}`; simulated withdrawal, same feature flag |
+| POST | `/orders` | Order body below; returns engine order object |
+| POST | `/order` | Alias of `POST /orders` |
+| DELETE | `/orders/{id}` | Cancel the order identified by `{id}`; no body |
+| DELETE | `/order` | Cancel with `{"order_id":"<order-id>"}` |
+| GET | `/orders/{market}` | Latest 200 order rows for that market, newest first |
+| GET | `/orders/open/{market}` | Latest 200 open or partially filled order rows for that market |
+| GET | `/fills` | Latest 200 fills involving the user as maker or taker, newest first |
+| GET | `/positions/open/{market}` | Current engine position view, or JSON `null` when absent |
+| GET | `/positions/closed/{market}` | Latest 200 closed-position history rows, newest first |
+| POST | `/positions/{market}/close` | `{"max_slippage":100}`; `{}` defaults slippage to 0 |
+| POST | `/triggers` | Trigger body below; returns engine trigger object |
+| GET | `/triggers/{market}` | Current engine trigger array for that market |
+| DELETE | `/triggers/{id}` | Cancel trigger by its ID; no body |
 
-## TODO
+Implementation detail relevant to clients: the router names the shared
+`/orders/{...}` segment `id`, but **GET treats it as a market**, while DELETE
+treats it as an order ID. Similarly, GET `/triggers/{...}` takes a market and
+DELETE takes a trigger ID. There is no GET endpoint for a single order ID.
+History reads come from DB projections and can lag successful engine replies.
+History limits are fixed; there are no pagination query parameters.
 
----
+### Order requests
 
-### Phase 1 — Limit Order End to End (in progress)
+```json
+{
+  "market": "BTCUSDT",
+  "side": "LONG",
+  "order_type": "LIMIT",
+  "price": 5000000,
+  "qty": 1,
+  "leverage": 1,
+  "max_slippage": 100,
+  "post_only": true,
+  "reduce_only": false
+}
+```
 
-Goal: place a limit order, it sits in the orderbook, two opposing orders match, both users get positions, API server gets a response.
+Required fields: `market`, `side` (`LONG` or `SHORT`), `order_type` (`LIMIT` or
+`MARKET`), and `qty`. Defaults: `price=0`, `leverage=1`, `max_slippage=0`,
+`post_only=false`, `reduce_only=false`. A limit order needs a valid positive
+price. `market_id` is accepted as an alias for `market`, and `type` for
+`order_type`; prefer the canonical field names above.
+The order response contains `id`, `user_id`, `input` (the order request),
+`filled_qty`, `status`, `reserved`, and `created_at`. Engine order statuses are
+`Open`, `PartiallyFilled`, `Filled`, `Cancelled`. Projected history rows have
+the database model's flat shape rather than the engine's nested `input` shape.
 
-- [x] **matching-engine** — Redis stream consumer loop reading from `engine:commands`
-- [x] **matching-engine** — AddBalance: lock BALANCE map, insert/update available balance
-- [x] **matching-engine** — CreateOrder: margin check, lock funds, send to market worker via mpsc
-- [x] **matching-engine** — Publish ACK to `engine:acks` pubsub after each command
-- [x] **matching-engine** — Publish event to `engine:events` stream after order placed
-- [ ] **shared-types** — Clean up `EngineCommand` — finalise variants: `AddBalance`, `CreateOrder`, `CancelOrder`, `ClosePosition`, `AddMarket`
-- [ ] **matching-engine** — Clean up `OrderCommand` — remove read queries (`GetBalance`, `GetPosition` etc), those are answered by main thread directly
-- [ ] **matching-engine** — Market worker: insert order into `orderbook.bids` (LONG) or `orderbook.asks` (SHORT), update `total_qty` on the price level
-- [ ] **matching-engine** — Market worker: `try_match()` loop — highest bid vs lowest ask, if `bid_price >= ask_price` fill `min(bid_remaining, ask_remaining)`, update `filled_qty`, remove fully filled orders, remove empty price levels
-- [ ] **matching-engine** — Market worker: on fill call `update_position` for both buyer and seller — create new position or average into existing one
-- [ ] **matching-engine** — Market worker: after each fill XADD fill event to `engine:events` with buyer_id, seller_id, market, price, qty, timestamp
-- [ ] **shared-types** — Add `request_id: String` to every command so engine can echo it back in ACK
-- [ ] **matching-engine** — Echo `request_id` in ACK publish so API server knows which request to unblock
-- [ ] **api-server** — Loopback utility: generate UUID `request_id`, attach to command, XADD to `engine:commands`, store `oneshot::Sender` in global map, await receiver with 10s timeout
-- [ ] **api-server** — ACK consumer background task: subscribe to `engine:acks`, parse `request_id`, fire the waiting `oneshot::Sender`
-- [ ] **api-server** — Wire `POST /orders` to loopback, return order_id or error
-- [ ] **api-server** — Wire `POST /balance/add` to loopback, return updated balance
+Market orders and position closes require a fresh mark and cancel any unfilled
+remainder. A post-only order is rejected if it would immediately take liquidity.
+A reduce-only order cannot increase the position. Rejections return HTTP 422
+with an error message. The open-position view contains `user_id`, `market`,
+`qty`, `entry_price`, `entry_notional`, `margin`, `mark_price`, and
+`unrealized_pnl`; unavailable mark/PnL values can be `null`.
 
----
+### Stop-loss and take-profit requests
 
-### Phase 2 — Order Lifecycle
+```json
+{
+  "market": "BTCUSDT",
+  "trigger_type": "STOP_LOSS",
+  "trigger_price": 4900000,
+  "qty": 1,
+  "position_side": "LONG",
+  "max_slippage": 1000
+}
+```
 
-Goal: orders can be cancelled, positions closed, partial fills tracked correctly.
+Required fields: `market`, `trigger_type` (`STOP_LOSS` or `TAKE_PROFIT`),
+`trigger_price`, `qty`, and `position_side` (`LONG` or `SHORT`).
+`max_slippage` defaults to 1000 basis points. The trigger object contains
+`id`, `user_id`, and `input` (the trigger request).
 
-- [ ] **matching-engine** — CancelOrder: remove from orderbook bids/asks, unlock margin (locked -= margin, available += margin), publish cancel event
-- [ ] **matching-engine** — Track `OrderStatus` transitions: `OPEN` → `PARTIALLY_FILLED` → `FILLED` / `CANCELLED`, include in fill events
-- [ ] **matching-engine** — ClosePosition: validate user has open position, send opposing order to worker at current market price to close, release margin
-- [ ] **api-server** — Wire `DELETE /orders/:id` to CancelOrder command via loopback
-- [ ] **api-server** — Wire `POST /positions/close` to ClosePosition command via loopback
+### Retries and errors
 
----
+For mutations, supply an `Idempotency-Key` and reuse the same key and body when
+retrying an interrupted request. Keys must be 1–96 ASCII characters using
+letters, digits, `-`, `_`, or `.`. Reusing a key for a different command is
+rejected. The API waits up to 10 seconds for an engine acknowledgment; a 504
+does not prove the command failed, because it may still complete.
 
-### Phase 3 — Market Orders
+Handler errors use `{"error":"<message>"}`. Malformed JSON or extraction
+errors may use Axum's default response format. Common status codes:
 
-Goal: user can place a market order that executes immediately at best available price.
+| Status | Meaning |
+| --- | --- |
+| 400 | Invalid request, candle interval, or idempotency key |
+| 401 | Missing, invalid, or expired bearer token; invalid login credentials |
+| 403 | Simulated transfers are disabled |
+| 409 | Username already exists |
+| 422 | Engine rejected the command; JSON extraction can also return 422 |
+| 500 | Internal database/application error |
+| 503 | Engine reply or Redis command connection unavailable |
+| 504 | Engine acknowledgment timed out |
 
-- [ ] **shared-types** — Update `CreateOrderCommand`: add `order_type: OrderType` (LIMIT/MARKET), make `price` optional (`Option<i64>`), add `slippage_bps: i64` (e.g. 50 = 0.5% max slippage)
-- [ ] **matching-engine** — Market worker: if `order_type == MARKET`, skip orderbook insertion, immediately sweep best available price levels until qty filled or slippage exceeded
-- [ ] **matching-engine** — If slippage exceeded before full fill: reject remaining qty, unlock proportional margin, publish partial fill event
+### WebSocket market streams
 
----
+Connect to the configured WebSocket URL ending in `/ws`. Market streams are
+public and do not require a bearer token. Subscribe with:
 
-### Phase 4 — Typed Responses and Events
+```json
+{"method":"SUBSCRIBE","params":["depth.BTCUSDT","trades.BTCUSDT","derivativeticker.BTCUSDT"]}
+```
 
-Goal: engine speaks typed structs back to API server, not raw strings.
+Unsubscribe using `{"method":"UNSUBSCRIBE","params":["depth.BTCUSDT"]}`.
+One socket can subscribe to multiple channels and markets. The relay listens
+for `depth.<market>`, `trades.<market>`, `ticker.<market>`, and
+`derivativeticker.<market>`; a channel only emits when its producer publishes.
+Messages are externally tagged JSON, for example:
 
-- [ ] **shared-types** — Add `EngineResponse` enum: `OrderPlaced { order_id }`, `OrderCancelled { order_id }`, `BalanceUpdated { available, locked }`, `PositionOpened { market, side, qty, avg_price }`, `Error { code, message }`
-- [ ] **shared-types** — Add `EngineEvent` enum: `Fill { buyer_id, seller_id, market, price, qty, timestamp }`, `BalanceChanged { user_id, delta, new_available }`, `PositionChanged { user_id, market, side, qty, avg_price }`, `Liquidation { user_id, market, qty, price }`
-- [ ] **matching-engine** — Replace all raw `format!()` JSON strings in publisher with proper `serde_json::to_string(&EngineEvent::...)` calls
-- [ ] **api-server** — Deserialize ACK payload into `EngineResponse` and return typed HTTP responses
+```json
+{"Depth":{"symbol":"BTCUSDT","bids":[{"price":5000000,"quantity":1}],"asks":[],"timestamps":1700000000000}}
+```
 
----
+Other envelopes are `{"Trade":{...}}`, `{"Ticker":{...}}`, and
+`{"DerivativesTicker":{...}}`; their field definitions are in
+[ws-server/src/types.rs](ws-server/src/types.rs). Subscription messages have
+no acknowledgment response. Invalid client JSON closes the connection; slow
+subscribers can be disconnected when their outbound queue fills. Clients must
+reconnect and resubscribe after disconnection.
 
-### Phase 5 — DB Writer Service
+### Trading model notes
 
-Goal: everything persisted to Postgres so state survives restarts.
+Liquidation cancels the user's resting orders in the market and attempts a
+reduce-only close against available liquidity. The maintenance threshold is
+50 basis points of notional. A trusted operator can submit `ApplyFunding` to
+the private Redis command stream with `market`, a strictly increasing `period`,
+a signed `rate_ppm`, and a unique `request_id`. This is not a public HTTP route.
+The demo has no automated funding scheduler, insurance fund, or ADL policy.
 
-- [ ] **db-writer** — New crate in workspace, connects to Postgres via SQLx and Redis
-- [ ] **db-writer** — Read from `engine:events` using a consumer group so no event is ever processed twice
-- [ ] **db-writer** — On `Fill` event: insert into `fills` table
-- [ ] **db-writer** — On `BalanceChanged` event: upsert into `balances` table
-- [ ] **db-writer** — On `PositionChanged` event: upsert into `positions` table
-- [ ] **db-writer** — Use Redis stream message ID as idempotency key to handle duplicate events on restart
+## Integration tests
 
----
+```sh
+cargo build --workspace
+python3 tests/backend_integration.py
+```
 
-### Phase 6 — Unrealised PnL and Liquidation
+The runner uses private loopback ports with temporary Redis and PostgreSQL
+instances and a mock upstream WebSocket. It requires `redis-server`,
+`redis-cli`, and PostgreSQL binaries (detected through `pg_config`, or set
+`PG_BINDIR`). Use `TEST_TIMESCALE=1` on a PostgreSQL installation with
+TimescaleDB to exercise hypertables. The default uses a separate PostgreSQL
+candle database and tests the same projection and query operations.
 
-Goal: positions show live PnL, underwater positions get force closed.
+Pass `TEST_TIMESCALE_URL` with a connection string to a disposable TimescaleDB
+server. The integration runner creates and drops a uniquely named test database
+on that server. `TEST_LIVE_BINANCE=1` additionally requires public Binance
+WebSocket access and verifies fresh marks for all three markets in an isolated
+Redis database.
 
-- [ ] **matching-engine** — After every fill recalculate `unrealised_pnl` for all users with open positions in that market: LONG = `(index_price - avg_entry) * qty`, SHORT = `(avg_entry - index_price) * qty`
-- [ ] **matching-engine** — Liquidation task: tokio task running every N seconds, iterates POSITION map, checks if `(available + locked + unrealised_pnl) < maintenance_margin` (maintenance margin = 5% of notional)
-- [ ] **matching-engine** — If underwater: force close at market price, zero out position, publish `Liquidation` event to `engine:events`
-- [ ] **api-server** — Position response includes `unrealised_pnl` field
+For the order load test, build with `cargo build --release --workspace`, then
+set `TEST_BIN_PROFILE=release RUN_BACKEND_LOAD=1`. The runner reports HTTP and
+direct Redis reply latency and waits for order, fill, and candle projections
+after each phase. Configure `LOAD_LEVELS` (requests in flight per market),
+`LOAD_SECONDS` (ramp duration per level), and `LOAD_SUSTAIN` (an optional HTTP
+level and duration pair, e.g. `4,20`). Set `TEST_STORAGE_ROOT` to a directory on
+disk for a disk-backed Redis AOF and PostgreSQL run. The default uses the
+system temporary directory. Redis uses `appendfsync always` by default.
