@@ -1,202 +1,153 @@
 mod types;
 
-use std::{collections::HashMap, time::Duration};
-
 use futures_util::{SinkExt, StreamExt};
-use redis::{RedisError, aio::MultiplexedConnection};
+use redis::{RedisError, ToRedisArgs, aio::MultiplexedConnection};
 use serde_json::json;
-use tokio::{
-    sync::mpsc::{self, UnboundedReceiver},
-    time::Instant,
-};
+use std::{collections::HashMap, time::Duration};
+use tokio::time::Instant;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-use crate::types::{ExchangeInfo, PriceEvent, WsMessage};
+#[cfg(test)]
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 
-const EXCHANGE_INFO_URL: &str = "https://fapi.binance.com/fapi/v1/exchangeInfo";
+use crate::types::WsMessage;
+#[cfg(test)]
+use crate::types::{ExchangeInfo, PriceEvent};
+
 const WS_URL: &str = "wss://fstream.binance.com/market/stream";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let redis_client = redis::Client::open("redis://127.0.0.1/")?;
-
-    let (tx, rx) = mpsc::unbounded_channel::<PriceEvent>();
-
-    let redis_connection = redis_client.get_multiplexed_async_connection().await;
-
-    match redis_connection {
-        Ok(con) => {
-            tokio::spawn(async move {
-                publish_into_queue(rx, con).await;
-            });
-        }
-        Err(e) => {
-            eprintln!("{}", e);
-            panic!("Redis Not connected");
-        }
+    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1/".into());
+    let client = redis::Client::open(url)?;
+    let configured = std::env::var("MARKETS").unwrap_or_else(|_| "BTCUSDT,SOLUSDC,ETHUSDT".into());
+    let streams = configured
+        .split(',')
+        .map(str::trim)
+        .filter(|market| !market.is_empty())
+        .map(|market| format!("{}@markPrice@1s", market.to_ascii_lowercase()))
+        .collect::<Vec<_>>();
+    if streams.is_empty() {
+        return Err("MARKETS must contain at least one market".into());
     }
 
-    // --------------------------------------------------
-    // 1. Fetch Binance markets
-    // --------------------------------------------------
-
-    let response = reqwest::get(EXCHANGE_INFO_URL)
-        .await?
-        .error_for_status()?
-        .json::<ExchangeInfo>()
-        .await?;
-
-    println!("Total Binance futures markets: {}", response.symbols.len());
-
-    println!("\nPerpetual markets:");
-
-    for market in &response.symbols {
-        if market.contract_type == "PERPETUAL" && market.status == "TRADING" {
-            println!(
-                "{} -> {}/{}",
-                market.symbol, market.base_asset, market.quote_asset
-            );
+    loop {
+        match run_feed(&client, &streams).await {
+            Ok(()) => eprintln!("price-feed connection closed"),
+            Err(error) => eprintln!("price-feed disconnected error={error}"),
         }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
 
-    // --------------------------------------------------
-    // 2. Pick two markets
-    // --------------------------------------------------
-
-    let markets = ["btcusdt", "solusdc"];
-
-    println!("\nSubscribing to:");
-
-    for market in markets {
-        println!("  {}", market);
-    }
-
-    // --------------------------------------------------
-    // 3. Connect to Binance WebSocket
-    // --------------------------------------------------
-
-    let (mut ws, _) = connect_async(WS_URL).await?;
-
-    println!("\nConnected to Binance.");
-
-    // --------------------------------------------------
-    // 4. Subscribe to price streams
-    // --------------------------------------------------
-
-    let subscription = json!({
-        "method": "SUBSCRIBE",
-        "params": [
-            "btcusdt@aggTrade",
-            "solusdc@aggTrade"
-        ],
-        "id": 1
-    });
-
-    ws.send(Message::Text(subscription.to_string().into()))
-        .await?;
-
-    println!("Subscription sent.");
-
-    // --------------------------------------------------
-    // 5. Read prices forever
-    // --------------------------------------------------
-
-    while let Some(message) = ws.next().await {
+async fn run_feed(
+    client: &redis::Client,
+    streams: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut connection = client.get_multiplexed_async_connection().await?;
+    let ws_url = std::env::var("PRICE_FEED_WS_URL").unwrap_or_else(|_| WS_URL.into());
+    let (mut ws, _) = connect_async(ws_url).await?;
+    let mut last_sent = HashMap::new();
+    ws.send(Message::Text(
+        json!({"method": "SUBSCRIBE", "params": streams, "id": 1})
+            .to_string()
+            .into(),
+    ))
+    .await?;
+    eprintln!("price-feed subscribed streams={streams:?}");
+    while let Some(message) = tokio::time::timeout(Duration::from_secs(15), ws.next()).await? {
         match message? {
             Message::Text(text) => {
-                match serde_json::from_str::<WsMessage>(&text) {
-                    Ok(message) => {
-                        let price_event = PriceEvent {
-                            market: message.data.symbol,
-                            price: message.data.price.parse()?,
-                            timestamp: message.data.event_time,
-                        };
-
-                        tx.send(price_event)?;
+                if let Ok(message) = serde_json::from_str::<WsMessage>(&text) {
+                    if message.data.event_type != "markPriceUpdate" {
+                        continue;
                     }
-
-                    Err(e) => {
-                        // Subscription ACKs don't have the same structure
-                        println!("Ignoring non-price message: {}", e);
-                    }
+                    publish_price(
+                        &mut connection,
+                        &mut last_sent,
+                        &message.data.symbol,
+                        message.data.price,
+                        message.data.event_time,
+                    )
+                    .await?;
+                } else if serde_json::from_str::<serde_json::Value>(&text)
+                    .is_ok_and(|value| value.get("code").is_some())
+                {
+                    return Err(format!("price subscription rejected: {text}").into());
                 }
             }
-
-            Message::Ping(payload) => {
-                ws.send(Message::Pong(payload)).await?;
-            }
-
-            Message::Close(frame) => {
-                println!("CLOSED: {:?}", frame);
-                break;
-            }
-
-            other => {
-                println!("OTHER: {:?}", other);
-            }
+            Message::Ping(payload) => ws.send(Message::Pong(payload)).await?,
+            Message::Close(_) => break,
+            _ => {}
         }
     }
-
     Ok(())
 }
 
-async fn publish_into_queue(mut rs: UnboundedReceiver<PriceEvent>, mut con: MultiplexedConnection) {
-    // get a redis connection
-
-    // push and just insert the data there
-
-    // every 300ms
-
-    // that's it
-    let mut market_cache: HashMap<String, (PriceEvent, Instant)> = HashMap::new();
-
-    while let Some(data) = rs.recv().await {
-        let now = Instant::now();
-
-        match market_cache.get_mut(&data.market) {
-            Some((cached_event, last_sent)) => {
-                *cached_event = data;
-
-                if now.duration_since(*last_sent) >= Duration::from_millis(300) {
-                    match send_to_redis(&mut con, cached_event).await {
-                        Ok(_) => {
-                            *last_sent = now;
-                        }
-                        Err(e) => {
-                            eprintln!("Redis error: {}", e);
-                        }
-                    }
-                }
-            }
-            None => {
-                if let Err(e) = send_to_redis(&mut con, &data).await {
-                    eprintln!("Redis error: {}", e);
-                }
-                market_cache.insert(data.market.clone(), (data, now));
-            }
-        }
-
-        // so we got the map
-        // now we have see the market price event
-        //
+async fn publish_price(
+    connection: &mut MultiplexedConnection,
+    last_sent: &mut HashMap<String, Instant>,
+    market: &str,
+    price: impl ToRedisArgs,
+    timestamp: u64,
+) -> Result<(), RedisError> {
+    let now = Instant::now();
+    if last_sent
+        .get(market)
+        .is_some_and(|last| now.duration_since(*last) < Duration::from_millis(300))
+    {
+        return Ok(());
     }
+    append_price(connection, market, price, timestamp).await?;
+    last_sent.insert(market.to_owned(), now);
+    Ok(())
 }
 
-async fn send_to_redis(
-    con: &mut MultiplexedConnection,
-    event: &PriceEvent,
+async fn append_price(
+    connection: &mut MultiplexedConnection,
+    market: &str,
+    price: impl ToRedisArgs,
+    timestamp: u64,
 ) -> Result<(), RedisError> {
     redis::cmd("XADD")
         .arg("price_events")
         .arg("*")
         .arg("market")
-        .arg(&event.market)
+        .arg(market)
         .arg("price")
-        .arg(&event.price)
+        .arg(price)
         .arg("timestamp")
-        .arg(&event.timestamp)
-        .query_async(con)
+        .arg(timestamp)
+        .query_async::<String>(connection)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+async fn publish_into_queue(
+    mut incoming: UnboundedReceiver<PriceEvent>,
+    mut connection: MultiplexedConnection,
+) {
+    let mut last_sent = HashMap::new();
+    while let Some(event) = incoming.recv().await {
+        publish_price(
+            &mut connection,
+            &mut last_sent,
+            &event.market,
+            event.price,
+            event.timestamp,
+        )
         .await
+        .expect("publish price");
+    }
+}
+
+#[cfg(test)]
+async fn send_to_redis(
+    connection: &mut MultiplexedConnection,
+    event: &PriceEvent,
+) -> Result<(), RedisError> {
+    append_price(connection, &event.market, event.price, event.timestamp).await
 }
 
 #[cfg(test)]
@@ -323,8 +274,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_to_redis_stream() {
-        let client =
-            redis::Client::open("redis://127.0.0.1/").expect("Failed to create Redis client");
+        let client = redis::Client::open(
+            std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1/".into()),
+        )
+        .expect("Failed to create Redis client");
         let mut con = client
             .get_multiplexed_async_connection()
             .await
@@ -391,8 +344,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_publish_into_queue_throttling() {
-        let client =
-            redis::Client::open("redis://127.0.0.1/").expect("Failed to create Redis client");
+        let client = redis::Client::open(
+            std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1/".into()),
+        )
+        .expect("Failed to create Redis client");
         let con = client
             .get_multiplexed_async_connection()
             .await
@@ -520,8 +475,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_publish_into_queue_multiple_markets() {
-        let client =
-            redis::Client::open("redis://127.0.0.1/").expect("Failed to create Redis client");
+        let client = redis::Client::open(
+            std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1/".into()),
+        )
+        .expect("Failed to create Redis client");
         let con = client
             .get_multiplexed_async_connection()
             .await

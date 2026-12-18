@@ -12,12 +12,9 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{client::IntoClientRequest, Message},
-    MaybeTlsStream, WebSocketStream,
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
 };
-
-const REDIS_URL: &str = "redis://127.0.0.1/";
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -94,7 +91,10 @@ async fn unsubscribe(ws: &mut Ws, channels: &[&str]) {
 }
 
 async fn publish(channel: &str, event: &serde_json::Value) {
-    let client = redis::Client::open(REDIS_URL).expect("failed to create redis client");
+    let client = redis::Client::open(
+        std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1/".into()),
+    )
+    .expect("failed to create redis client");
     let mut connection = client
         .get_multiplexed_async_connection()
         .await
@@ -246,16 +246,7 @@ async fn one_connection_can_subscribe_to_multiple_channels() {
         let depth_ch = format!("depth.{btc}");
         let deriv_ch = format!("derivativeticker.{btc}");
 
-        subscribe(
-            &mut ws,
-            &[
-                &trades_ch,
-                &ticker_ch,
-                &depth_ch,
-                &deriv_ch,
-            ],
-        )
-        .await;
+        subscribe(&mut ws, &[&trades_ch, &ticker_ch, &depth_ch, &deriv_ch]).await;
 
         let trade = trade_event(10, btc);
         publish(&trades_ch, &trade).await;
@@ -370,15 +361,7 @@ async fn duplicate_subscription_does_not_duplicate_messages() {
         let mut ws = connect_ws(port).await;
 
         let btc_ch = format!("trades.{btc}");
-        subscribe(
-            &mut ws,
-            &[
-                &btc_ch,
-                &btc_ch,
-                &btc_ch,
-            ],
-        )
-        .await;
+        subscribe(&mut ws, &[&btc_ch, &btc_ch, &btc_ch]).await;
 
         let event = trade_event(50, btc);
         publish(&btc_ch, &event).await;
@@ -436,16 +419,7 @@ async fn all_event_types_are_forwarded_without_variant_based_routing() {
         let depth_ch = format!("depth.{btc}");
         let deriv_ch = format!("derivativeticker.{btc}");
 
-        subscribe(
-            &mut ws,
-            &[
-                &trades_ch,
-                &ticker_ch,
-                &depth_ch,
-                &deriv_ch,
-            ],
-        )
-        .await;
+        subscribe(&mut ws, &[&trades_ch, &ticker_ch, &depth_ch, &deriv_ch]).await;
 
         let trade = trade_event(70, btc);
         publish(&trades_ch, &trade).await;

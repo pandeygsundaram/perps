@@ -1,11 +1,12 @@
 use serde::Deserialize;
 
-
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 pub struct ExchangeInfo {
     pub symbols: Vec<BinanceSymbol>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 pub struct BinanceSymbol {
     pub symbol: String,
@@ -45,6 +46,7 @@ pub struct PriceData {
     pub price: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct PriceEvent {
     pub market: String,

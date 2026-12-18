@@ -41,7 +41,6 @@ async fn main() {
             ]
         });
 
-        
     let subscription_state = SubscriptionManager::get_instance();
     let user_state = UserManager::get_instance();
 
@@ -52,18 +51,26 @@ async fn main() {
 
     // this is listening to the redis pub sub
     // we also have to pass it the names of the channels where it has to listen continuously!
-    tokio::spawn(async move { start_redis(markets).await.unwrap() });
+    tokio::spawn(async move {
+        loop {
+            match start_redis(&markets).await {
+                Ok(()) => eprintln!("ws-server redis subscription disconnected"),
+                Err(error) => eprintln!("ws-server redis subscription failed error={error}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
 
     // we have passed it the state for the subscription state!
     let app = Router::new()
         .route("/ws", get(ws_handler))
         .with_state(app_state);
 
-    let addr = SocketAddr::from((([127, 0, 0, 1]), port));
+    let addr: SocketAddr = std::env::var("WS_ADDR").unwrap_or_else(|_| format!("127.0.0.1:{port}")).parse().expect("invalid WS_ADDR");
 
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
 
-    println!("listening on ws://127.0.0.1:{port}");
+    println!("listening on ws://{addr}");
 
     axum::serve(listener, app).await.unwrap();
 }

@@ -1,39 +1,35 @@
-use std::{collections::HashMap, sync::OnceLock};
-use tokio::sync::{RwLock, mpsc::UnboundedSender};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
+use tokio::sync::{RwLock, mpsc, watch};
 use uuid::Uuid;
 
+#[derive(Default)]
 pub struct UserManager {
-    // userid -> user
     users: HashMap<Uuid, User>,
 }
 
-// now this enforces that thorughout the code there is going to be only a single instance for the usermanagerstate!!!
-// there can't be any more than one!
+struct User {
+    tx: mpsc::Sender<Arc<str>>,
+    overloaded: watch::Sender<bool>,
+}
+
 static INSTANCE: OnceLock<RwLock<UserManager>> = OnceLock::new();
 
-// the onelock ensures that in the memory that value exsits only once!!
-// it can't be created again
-
-// rw lock will be on the manager instance
-// rather than the hashmap
-// because we don't want to expose the hashmap
-// instead the
-
 impl UserManager {
-    fn new() -> UserManager {
-        UserManager {
-            users: HashMap::new(),
-        }
+    pub fn get_instance() -> &'static RwLock<Self> {
+        INSTANCE.get_or_init(|| RwLock::new(Self::default()))
     }
 
-    pub fn get_instance() -> &'static RwLock<UserManager> {
-        INSTANCE.get_or_init(|| RwLock::new(UserManager::new()))
-    }
-
-    pub fn add_user(&mut self, tx: UnboundedSender<String>) -> Uuid {
+    pub fn add_user(
+        &mut self,
+        tx: mpsc::Sender<Arc<str>>,
+        overloaded: watch::Sender<bool>,
+    ) -> Uuid {
         let id = Uuid::new_v4();
-        self.users.insert(id, User::new( tx));
+        self.users.insert(id, User { tx, overloaded });
         id
     }
 
@@ -41,31 +37,18 @@ impl UserManager {
         self.users.remove(&id);
     }
 
-    pub fn emit(&self, id: &Uuid, message: String) {
-        // get the user from self
-        // then call the send
-
-        let user = self.users.get(&id);
-        match user {
-            Some(user) => {
-                let _ = user.tx.send(message);
-            }
-            None => {
-                // don't send ig
-                // we need to log it though
-                eprintln!("User {} not found in UserManager", id);
+    pub fn emit(&self, id: &Uuid, message: Arc<str>) {
+        if let Some(user) = self.users.get(id) {
+            if matches!(
+                user.tx.try_send(message),
+                Err(mpsc::error::TrySendError::Full(_))
+            ) {
+                user.overloaded.send_if_modified(|value| {
+                    let changed = !*value;
+                    *value = true;
+                    changed
+                });
             }
         }
-    }
-}
-
-
-struct User {
-    pub tx: UnboundedSender<String>,
-}
-
-impl User {
-    fn new( tx: UnboundedSender<String>) -> User {
-        User {  tx }
     }
 }
