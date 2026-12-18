@@ -67,8 +67,9 @@ workstation gateway. Hostnames remain fixed across tunnel reconnects. The
 workstation must remain awake and online. Its gateway supplies CORS headers;
 the Rust API itself does not configure CORS. Production browser deployments
 should allow their frontend origins at the gateway. Database and Redis ports
-remain private. Simulated transfers are disabled on this demo, so a newly
-registered account has no demo funding through the public API.
+remain private. Simulated transfers are enabled on this demo: any registered
+account can add demo balance with `POST /balance/onramp` and withdraw it with
+`POST /balance/offramp`. These balances are simulated, not real deposits.
 
 ### Authentication and conventions
 
