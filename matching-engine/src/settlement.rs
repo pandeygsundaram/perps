@@ -1,293 +1,191 @@
-use std::{collections::HashMap, sync::mpsc::Sender, time::Duration};
+use std::{collections::BTreeMap, time::Instant};
 
-use redis::Value;
-use tokio::{
-    sync::mpsc::{Receiver, Sender},
-    time::sleep,
+use serde_json::json;
+use shared_types::exchange::{Command, Event, EventData, Side};
+use tokio::sync::mpsc;
+
+use crate::{
+    dispatcher::{Cached, Work, read_only},
+    publisher::{Broadcast, Commit, JournalRecord, ReplyRecord},
+    recovery,
 };
 
-use crate::types::{
-    DispatcherToSettlementChannelProp, EngineCommands, ErrorOrigin, IncomingOrder, PublishMessages,
-    UserBalance, WorkerCommands,
-};
-
-pub async fn start_settlement(
-    mut user_balances_store: HashMap<String, UserBalance>,
-    market_senders: HashMap<String, Sender<WorkerCommands>>,
-    tx2: Sender<PublishMessages>,
-    mut rx: Receiver<DispatcherToSettlementChannelProp>,
-    settlement_to_dispatcher_sender: Sender<HashMap<String, Value>>
-) {
-    while let Some(event) = rx.recv().await {
-        let Some(data) = event.data.get("data") else {
-            send_error_msg_and_ack(
-                "DATA FIELD NOT FOUND IN THE REDIS COMMAND".to_string(),
-                event,
-                &tx2,
-                ErrorOrigin::Settlement,
-            )
-            .await;
-            continue;
-        };
-
-        // did something wierdly converting Type Value to string
-        let data_str = match data {
-            redis::Value::BulkString(bytes) => String::from_utf8(bytes.clone()).unwrap(),
-            _ => {
-                send_error_msg_and_ack(
-                    "UnExpected value type received".to_string(),
-                    event,
-                    &tx2,
-                    ErrorOrigin::Settlement,
-                )
-                .await;
+pub async fn run(
+    mut incoming: mpsc::Receiver<Work>,
+    outgoing: mpsc::Sender<Commit>,
+) -> redis::RedisResult<()> {
+    let mut workers = crate::matcher::MarketWorkers::default();
+    while let Some(work) = incoming.recv().await {
+        let started = Instant::now();
+        let mut state = work.state;
+        let mut cached = work.cached;
+        let mut cursor = work.cursor.clone();
+        let mut journal_head = work.journal_head.clone();
+        let mut journal = Vec::new();
+        let mut events = Vec::new();
+        let mut replies = Vec::new();
+        let mut marks = BTreeMap::new();
+        let mut changed_books = BTreeMap::new();
+        let mut broadcasts = Vec::new();
+        let command_count = work.commands.len();
+        for dispatched in work.commands {
+            cursor = dispatched.id;
+            let timestamp = recovery::stream_time(&cursor)?;
+            let request = match dispatched.request {
+                Ok(request) => request,
+                Err(error) => {
+                    eprintln!("engine skipped malformed command stream_id={cursor} error={error}");
+                    continue;
+                }
+            };
+            let request_id = request.request_id.clone();
+            let signature = dispatched.dedup_key.as_ref().map(|_| {
+                json!({
+                    "user_id": request.user_id, "command": request.command,
+                })
+                .to_string()
+            });
+            if let Some(prior) = dispatched
+                .dedup_key
+                .as_ref()
+                .and_then(|key| cached.get(key))
+            {
+                let result = if signature.as_deref() == Some(prior.signature.as_str()) {
+                    prior
+                        .result
+                        .as_deref()
+                        .unwrap_or(r#"{"Err":"previous result is unavailable"}"#)
+                } else {
+                    r#"{"Err":"idempotency key already used for a different command"}"#
+                };
+                replies.push(ReplyRecord {
+                    id: request_id,
+                    result: result.to_string(),
+                    cache: None,
+                });
                 continue;
             }
-        };
 
-        let Ok(cmd) = serde_json::from_str::<EngineCommands>(&data_str) else {
-            send_error_msg_and_ack(
-                "Failed to Parse the variables".to_string(),
-                event,
-                &tx2,
-                ErrorOrigin::Settlement,
-            )
-            .await;
-            continue;
-        };
-
-        match cmd {
-            EngineCommands::AddBalance {
-                request_id,
-                user_id,
-                amount,
-            } => {
-                println!("Add balance command received");
-
-                let user_balance = if user_balances_store.get_mut(&user_id).is_some() {
-                    user_balances_store.get_mut(&user_id).unwrap()
-                } else {
-                    user_balances_store.insert(
-                        user_id.clone(),
-                        UserBalance {
-                            available: 0,
-                            locked: 0,
-                        },
-                    );
-                    user_balances_store.get_mut(&user_id).unwrap()
-                };
-                user_balance.available += amount;
-
-                // send the message to published task
-                let _ = tx2
-                    .send(PublishMessages::AddBalance {
-                        request_id,
-                        msg: "Balance Updated successfully".to_string(),
-                        data: user_balance.clone(),
-                    })
+            let mark_market = match &request.command {
+                Command::MarkPrice { market, .. } if request.user_id == 0 => Some(market.clone()),
+                _ => None,
+            };
+            let mut emitted = Vec::new();
+            let result = if read_only(&request.command) {
+                state
+                    .apply(request, timestamp, &mut emitted, &mut workers)
+                    .await
+            } else {
+                let mut candidate = state.clone();
+                let result = candidate
+                    .apply(request.clone(), timestamp, &mut emitted, &mut workers)
                     .await;
-
-                // send the events to the publish queue
-                // send back the ack
-
-                event.reply.send(event.data).unwrap();
-            }
-            EngineCommands::WithdrawBalance {
-                request_id,
-                user_id,
-                amount,
-            } => {
-                let user_balance = if user_balances_store.get_mut(&user_id).is_some() {
-                    user_balances_store.get_mut(&user_id).unwrap()
+                if result.is_ok() {
+                    let next_sequence = state
+                        .sequence
+                        .checked_add(emitted.len() as u64)
+                        .ok_or_else(|| recovery::corrupt("event sequence overflow"))?;
+                    journal.push(JournalRecord {
+                        id: cursor.clone(),
+                        previous: journal_head,
+                        request: serde_json::to_string(&request).map_err(recovery::corrupt)?,
+                        sequence: next_sequence.to_string(),
+                    });
+                    journal_head = cursor.clone();
+                    state = candidate;
                 } else {
-                    user_balances_store.insert(
-                        user_id.clone(),
-                        UserBalance {
-                            available: 0,
-                            locked: 0,
-                        },
-                    );
-                    user_balances_store.get_mut(&user_id).unwrap()
-                };
-                if user_balance.available < amount {
-                    // publish the error
-
-                    let _ = tx2
-                        .send(PublishMessages::WithdrawBalance {
-                            request_id,
-                            msg: "Not Sufficient Balance".to_string(),
-                            data: user_balance.clone(),
-                        })
-                        .await;
-                    event.reply.send(event.data).unwrap();
-                } else {
-                    user_balance.available -= amount;
-
-                    // send the message to published task
-                    let _ = tx2
-                        .send(PublishMessages::WithdrawBalance {
-                            request_id,
-                            msg: "Balance Updated successfully".to_string(),
-                            data: user_balance.clone(),
-                        })
-                        .await;
-
-                    // send the events to the publish queue
-                    // send back the ack
-
-                    event.reply.send(event.data).unwrap();
+                    emitted.clear();
                 }
+                result
+            };
+            for data in emitted {
+                state.sequence += 1;
+                match &data {
+                    EventData::Order(order) => {
+                        changed_books.insert(order.input.market.clone(), timestamp);
+                    }
+                    EventData::Fill(fill) => broadcasts.push(Broadcast {
+                        channel: format!("trades.{}", fill.market),
+                        payload: json!({ "Trade": {
+                            "symbol": fill.market, "trade_id": state.sequence, "price": fill.price,
+                            "quantity": fill.qty, "timestamp": timestamp,
+                            "taker_side": if fill.side == Side::Long { "Buy" } else { "Sell" },
+                        }})
+                        .to_string(),
+                    }),
+                    _ => {}
+                }
+                let event = Event {
+                    id: format!("{cursor}-{}", state.sequence),
+                    sequence: state.sequence,
+                    timestamp,
+                    data,
+                };
+                events.push(serde_json::to_string(&event).map_err(recovery::corrupt)?);
             }
-            EngineCommands::GetBalance {
-                request_id,
-                user_id,
-            } => {
-                let user_balance = if user_balances_store.get_mut(&user_id).is_some() {
-                    user_balances_store.get_mut(&user_id).unwrap()
-                } else {
-                    user_balances_store.insert(
-                        user_id.clone(),
-                        UserBalance {
-                            available: 0,
-                            locked: 0,
+            if let Some(market) = mark_market {
+                match result {
+                    Ok(_) => {
+                        let market_state = &state.markets[&market];
+                        marks.insert(market, json!({
+                            "mark": market_state.mark, "mark_timestamp": market_state.mark_timestamp,
+                        }).to_string());
+                    }
+                    Err(error) => {
+                        eprintln!("engine mark rejected request_id={request_id} error={error}")
+                    }
+                }
+            } else {
+                let result = serde_json::to_string(&result).map_err(recovery::corrupt)?;
+                let cache = dispatched.dedup_key.zip(signature);
+                if let Some((key, signature)) = &cache {
+                    cached.insert(
+                        key.clone(),
+                        Cached {
+                            signature: signature.clone(),
+                            result: Some(result.clone()),
                         },
                     );
-                    user_balances_store.get_mut(&user_id).unwrap()
-                };
-
-                let _ = tx2
-                    .send(PublishMessages::GetBalance {
-                        request_id,
-                        msg: "Balance fetched successfully".to_string(),
-                        data: user_balance.clone(),
-                    })
-                    .await;
-
-                event.reply.send(event.data).unwrap();
-            }
-
-            EngineCommands::CreateOrder {
-                request_id,
-                user_id,
-                qty,
-                side,
-                market,
-                order_type,
-                max_slippage,
-                price,
-                margin,
-            } => {
-                // already data is parsed , but we'll have to check it if these values exist or not! and
-                // throw error if they don't
-
-                let Some(user_balance) = user_balances_store.get_mut(&user_id) else {
-                    // throw errow user not found!
-                    send_error_msg_and_ack(
-                        "User not found".to_string(),
-                        event,
-                        &tx2,
-                        ErrorOrigin::Settlement,
-                    )
-                    .await;
-                    continue;
-                };
-                // check if user has money or not
-                if user_balance.available < margin {
-                    send_error_msg_and_ack(
-                        "Not Enough Funds to place this order".to_string(),
-                        event,
-                        &tx2,
-                        ErrorOrigin::Settlement,
-                    )
-                    .await;
-                    continue;
                 }
-
-                // deduct the margin for the user
-                user_balance.available -= margin;
-                user_balance.locked += margin;
-
-                println!("USER MONEY DEDUCTED SUCCESSFULLY");
-
-                // create open order object!
-                // send it to the marker worker
-
-                // exctract market sender
-                let Some(curr_sender) = market_senders.get(&market) else {
-                    send_error_msg_and_ack(
-                        "Market Does not Exists".to_string(),
-                        event,
-                        &tx2,
-                        ErrorOrigin::Settlement,
-                    )
-                    .await;
-                    continue;
-                };
-
-                curr_sender
-                    .send(WorkerCommands::CreateOrder {
-                        request_id,
-                        user_id,
-                        qty,
-                        side,
-                        market,
-                        order_type,
-                        max_slippage,
-                        price,
-                        margin,
-                    })
-                    .await;
-
-                // get rid of one shot channel and let's make it a mpsc!
-
-                // if the order is market -> wait for reply from the fills processor
-                // for the amount of fills processed and the not filled quantity is going to be returned !!
-                // update the user balance and send the ack to the dispatcher
-
+                replies.push(ReplyRecord {
+                    id: request_id,
+                    result,
+                    cache,
+                });
             }
-
-            EngineCommands::CancelOrder {
-                request_id,
-                user_id,
-                order_id,
-                market,
-            } => {
-                println!("Create order command received");
-                // println!("{:?}", c);
-                // fire_and_wait_for_responce_from_settlement(tx.clone(), curr_map).await;
-            }
-
-            EngineCommands::ClosePosition {
-                request_id,
-                user_id,
-                market,
-            } => {
-                println!("Cancel order command received");
-                // println!("{:?}", c);
-                // fire_and_wait_for_responce_from_settlement(tx.clone(), curr_map).await;
-            } // _ => {
-              //     println!("Stupid ass commands reject it");
-              // } // println!("{:?}", i.0);
         }
-
-        // let _ = event.reply.send(data);
-
-        println!("REPLY SENT FROM THE SETTLEMENT THREAD");
-        sleep(Duration::from_secs(2)).await;
+        // Depth subscribers receive the final book after the committed batch.
+        // Trades still publish individually in settlement order.
+        for (market, timestamp) in changed_books {
+            if let Some(book) = state.markets.get(&market) {
+                broadcasts.push(Broadcast {
+                    channel: format!("depth.{market}"),
+                    payload: json!({ "Depth": book.depth(&market, timestamp) }).to_string(),
+                });
+            }
+        }
+        if outgoing
+            .send(Commit {
+                expected_cursor: work.cursor,
+                expected_head: work.journal_head,
+                cursor,
+                journal_head,
+                state,
+                journal,
+                events,
+                replies,
+                marks,
+                broadcasts,
+                command_count,
+                dispatch_us: started.duration_since(work.fetched_at).as_micros() as u64,
+                settle_us: started.elapsed().as_micros() as u64,
+                finished: work.finished,
+            })
+            .await
+            .is_err()
+        {
+            break;
+        }
     }
-}
-
-pub async fn send_error_msg_and_ack(
-    msg: String,
-    event: DispatcherToSettlementChannelProp,
-    message_publisher: &Sender<PublishMessages>,
-    origin: ErrorOrigin,
-) {
-    // send a message to the publisher for that request id
-    message_publisher
-        .send(PublishMessages::ErrorEncountered { msg, origin })
-        .await;
-
-    // send a ack via the one shot !
-    event.reply.send(event.data);
+    Ok(())
 }

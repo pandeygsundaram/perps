@@ -1,134 +1,187 @@
-use std::{collections::HashMap, sync::mpsc::Receiver};
+use std::{collections::HashMap, time::Instant};
 
 use redis::{
-    AsyncCommands, Value,
-    aio::MultiplexedConnection,
+    AsyncCommands,
     streams::{StreamReadOptions, StreamReadReply},
 };
-use tokio::sync::oneshot;
+use shared_types::exchange::{COMMANDS, Command, Request};
+use tokio::sync::{mpsc, oneshot};
 
-use crate::types::DispatcherToSettlementChannelProp;
+use crate::{engine::State, recovery};
 
-pub async fn process_pending_and_current(
-    // con: &mut MultiplexedConnection,
-    tx: tokio::sync::mpsc::Sender<DispatcherToSettlementChannelProp>,
-    settlement_to_dispatcher_receiver : Receiver<HashMap<String , Value>>
-) {
-    let client = redis::Client::open("redis://127.0.0.1/").unwrap();
-    let mut con = client.get_multiplexed_async_connection().await.unwrap();
-
-    read_and_process_redis(&mut con, true, tx.clone()).await;
-    read_and_process_redis(&mut con, false, tx).await;
+pub struct Work {
+    pub cursor: String,
+    pub journal_head: String,
+    pub state: State,
+    pub commands: Vec<Dispatched>,
+    pub cached: HashMap<String, Cached>,
+    pub fetched_at: Instant,
+    pub finished: oneshot::Sender<Option<Committed>>,
 }
 
-async fn read_and_process_redis(
-    con: &mut MultiplexedConnection,
-    process_pending_first: bool,
-    tx: tokio::sync::mpsc::Sender<DispatcherToSettlementChannelProp>,
-) {
+pub struct Committed {
+    pub cursor: String,
+    pub journal_head: String,
+    pub state: State,
+}
+
+pub struct Dispatched {
+    pub id: String,
+    pub request: Result<Request, String>,
+    pub dedup_key: Option<String>,
+}
+
+pub struct Cached {
+    pub signature: String,
+    pub result: Option<String>,
+}
+
+pub fn read_only(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::GetBalance
+            | Command::GetPositions
+            | Command::GetTriggers { .. }
+            | Command::GetOrderbook { .. }
+    )
+}
+
+pub async fn run(
+    client: &redis::Client,
+    tx: mpsc::Sender<Work>,
+    snapshot_interval_ms: i64,
+) -> redis::RedisResult<()> {
+    let mut connection = client.get_multiplexed_async_connection().await?;
     loop {
-        let start_from = if process_pending_first { "0" } else { ">" };
-        if start_from == "0" {
-            println!("PROCESSING THE PENDING QUEUE");
-        } else {
-            println!("PROCESSING THE CURRENT QUEUE");
-        }
-
-        let result: Result<StreamReadReply, redis::RedisError> = con
-            .xread_options(
-                &["mystream"],
-                &[start_from],
-                &StreamReadOptions::default()
-                    .group(&["firstconsumer"], &["worker1"])
-                    .count(10),
-            )
-            .await;
-        let Ok(x) = result else {
-            let Err(e) = result else { unreachable!() };
-            panic!("{:?}", e);
+        let Some(recovery::Recovered {
+            mut cursor,
+            mut journal_head,
+            mut state,
+            mut snapshot_ms,
+        }) = recovery::load(&mut connection).await?
+        else {
+            continue;
         };
-
-        println!("{:?}", x);
-
-        // let's send the ack then
-        if x.keys.is_empty() || x.keys[0].ids.len() == 0 {
-            println!("Pending messages cleared");
-            break;
+        let options = StreamReadOptions::default()
+            .count(32)
+            .block(snapshot_interval_ms.min(1000) as usize);
+        loop {
+            let now = recovery::now_ms();
+            if now.saturating_sub(snapshot_ms) >= snapshot_interval_ms {
+                if !recovery::save(&mut connection, &cursor, &journal_head, now, &state).await? {
+                    break;
+                }
+                snapshot_ms = now;
+            }
+            let response: StreamReadReply = connection
+                .xread_options(&[COMMANDS], &[&cursor], &options)
+                .await?;
+            let fetched_at = Instant::now();
+            let commands = response
+                .keys
+                .into_iter()
+                .flat_map(|key| key.ids)
+                .map(|entry| {
+                    let request = decode(&entry);
+                    let dedup_key = request.as_ref().ok().and_then(|request| {
+                        (!read_only(&request.command)
+                            && !matches!(request.command, Command::MarkPrice { .. }))
+                        .then(|| {
+                            request
+                                .idempotency_key
+                                .as_ref()
+                                .unwrap_or(&request.request_id)
+                                .clone()
+                        })
+                    });
+                    Dispatched {
+                        id: entry.id,
+                        request,
+                        dedup_key,
+                    }
+                })
+                .collect::<Vec<_>>();
+            if commands.is_empty() {
+                continue;
+            }
+            let mut keys = commands
+                .iter()
+                .filter_map(|item| item.dedup_key.as_deref())
+                .collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys.dedup();
+            let mut cached = HashMap::new();
+            if !keys.is_empty() {
+                let fields = keys
+                    .iter()
+                    .flat_map(|key| [format!("command:{key}"), format!("result:{key}")])
+                    .collect::<Vec<_>>();
+                let values: Vec<Option<String>> = redis::cmd("HMGET")
+                    .arg(recovery::RESULTS)
+                    .arg(fields)
+                    .query_async(&mut connection)
+                    .await?;
+                let mut values = values.into_iter();
+                for key in keys {
+                    let signature = values.next().flatten();
+                    let result = values.next().flatten();
+                    if let Some(signature) = signature {
+                        cached.insert(key.to_string(), Cached { signature, result });
+                    }
+                }
+            }
+            let (finished, wait) = oneshot::channel();
+            if tx
+                .send(Work {
+                    cursor,
+                    journal_head,
+                    state,
+                    commands,
+                    cached,
+                    fetched_at,
+                    finished,
+                })
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
+            match wait.await {
+                Ok(Some(committed)) => {
+                    cursor = committed.cursor;
+                    journal_head = committed.journal_head;
+                    state = committed.state;
+                }
+                Ok(None) => break,
+                Err(_) => return Ok(()),
+            }
         }
-
-        // extract the id of the streamReply
-        // xadd the answer in the queue & publish in the pubsub
-
-        // just simply extract all the values
-        // send all sorts of things you'll be sending from the api server
-        // log it properly here
-
-        // then publish it
-        // this for loop is still going one by one
-        // this is also sequential only cause it is waiting per operation
-        for i in x.keys {
-            println!("{:?}", i.ids[0].id);
-
-            let curr_map = i.ids[0].map.clone();
-
-            fire_and_wait_for_responce_from_settlement(tx.clone(), curr_map).await;
-
-            // redis gives value type so yuu have to convert it to normal string
-
-            let id = &[i.ids[0].id.clone()];
-
-            // println!("{:?}" , i.ids[0].map)
-            // just publish the ack for it
-
-            // first pub json to that
-
-            let response = serde_json::json!({
-                "status": "ok",
-                "request_id":"1"
-            });
-
-            send_ack_and_publish_pubsub(con, response, id).await;
-        }
-        
     }
 }
 
-async fn fire_and_wait_for_responce_from_settlement(
-    tx: tokio::sync::mpsc::Sender<DispatcherToSettlementChannelProp>,
-    curr_map: HashMap<String, Value>,
-) {
-    let (otx, orx) = oneshot::channel::<HashMap<String, Value>>();
-
-    let _ = tx
-        .send(DispatcherToSettlementChannelProp {
-            data: curr_map,
-            reply: otx,
-        })
-        .await;
-
-    let result = orx.await.unwrap();
-    println!("{:?}", result);
-    println!("RESPONSE CAME SUCCESSFULLY FROM THE SETTLEMENT THREAD")
-    // do something with the value now
-}
-
-async fn send_ack_and_publish_pubsub(
-    con: &mut MultiplexedConnection,
-    response: serde_json::Value,
-    id: &[String; 1],
-) {
-    con.publish::<&str, std::string::String, String>("mychannel", response.to_string())
-        .await
-        .unwrap();
-
-    let result = con
-        .xack::<&[&str; 1], &[&str; 1], std::string::String, String>(
-            &["mystream"],
-            &["firstconsumer"],
-            id,
-        )
-        .await;
-
-    println!("{:?}", result);
-    println!("Ack sent successful");
+fn decode(entry: &redis::streams::StreamId) -> Result<Request, String> {
+    let payload = entry
+        .get::<String>("payload")
+        .ok_or("missing command payload")?;
+    let request: Request = if let Some(kind) = entry.get::<String>("type") {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&payload).map_err(|error| error.to_string())?;
+        value
+            .as_object_mut()
+            .ok_or("command must be an object")?
+            .insert("command".into(), kind.into());
+        serde_json::from_value(value).map_err(|error| error.to_string())?
+    } else {
+        serde_json::from_str(&payload).map_err(|error| error.to_string())?
+    };
+    if request.request_id.is_empty()
+        || request.request_id.len() > 128
+        || request
+            .idempotency_key
+            .as_ref()
+            .is_some_and(|key| key.is_empty() || key.len() > 128)
+    {
+        return Err("invalid request identifier".into());
+    }
+    Ok(request)
 }

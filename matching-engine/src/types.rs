@@ -6,9 +6,16 @@ use tokio::sync::oneshot::Sender;
 
 // first mpsc type
 #[derive(Debug)]
-pub struct DispatcherToSettlementChannelProp {
+pub struct DispatcherToSettlementProp {
+    pub data: HashMap<String, Value>,
+}
+
+pub struct SettlementToDispatcherProp{
+    // id of the message
+    // status! mostly done ig
     pub data: HashMap<String, Value>,
     pub reply: Sender<HashMap<String, Value>>,
+
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -67,7 +74,7 @@ pub enum EngineCommands {
 // We also need Error messages
 
 pub enum ErrorOrigin {
-    Worker , 
+    Worker ,
     Settlement
 }
 
