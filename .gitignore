@@ -1,3 +1,5 @@
 target
 .env
 practice
+__pycache__/
+*.py[cod]
