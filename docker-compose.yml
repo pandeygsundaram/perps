@@ -31,10 +31,14 @@ services:
   redis:
     image: redis:7-alpine
     container_name: perp-redis
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always"]
+    volumes:
+      - redis_data:/data
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     restart: always
 
 volumes:
   pg_data:
+  redis_data:
   timescale_data:
