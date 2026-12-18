@@ -5,3 +5,8 @@ edition = "2024"
 
 [dependencies]
 serde = { workspace = true }
+tokio = { workspace = true }
+redis = { workspace = true }
+serde_json = { workspace = true }
+shared-types = { path = "../libs/shared-types" }
+db = { path = "../libs/db" }

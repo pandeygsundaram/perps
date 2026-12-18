@@ -486,6 +486,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
+ "shared-types",
  "tokio",
  "uuid",
 ]
@@ -494,7 +495,12 @@ dependencies = [
 name = "db-poller"
 version = "0.1.0"
 dependencies = [
+ "db",
+ "redis",
  "serde",
+ "serde_json",
+ "shared-types",
+ "tokio",
 ]
 
 [[package]]
@@ -1439,6 +1445,7 @@ dependencies = [
  "redis",
  "serde",
  "serde_json",
+ "shared-types",
  "tokio",
 ]
 
@@ -1788,11 +1795,15 @@ dependencies = [
  "argon2",
  "axum",
  "chrono",
+ "db",
  "dotenvy",
+ "futures-util",
  "jsonwebtoken",
+ "redis",
  "redis-client",
  "serde",
  "serde_json",
+ "shared-types",
  "sqlx",
  "tokio",
  "tower-http",
@@ -2127,6 +2138,7 @@ dependencies = [
  "redis",
  "serde",
  "serde_json",
+ "shared-types",
  "tokio",
  "uuid",
 ]

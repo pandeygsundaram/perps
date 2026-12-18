@@ -9,3 +9,4 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 redis = { workspace = true }
 futures-util = "0.3"
+shared-types = { path = "../libs/shared-types" }
