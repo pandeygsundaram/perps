@@ -1,103 +1,68 @@
-use crate::types::{EngineEvent, EngineEventType};
+use db::{DbPools, repository};
+use redis::{
+    AsyncCommands,
+    streams::{StreamReadOptions, StreamReadReply},
+};
+use shared_types::exchange::{EVENTS, Event};
+use std::time::Duration;
 
-mod types;
+const GROUP: &str = "db_poller_group";
 
-fn main() {
-    println!("Hello, world!");
-
-
-    // listen to the current val in the redis stream
-    // match and parse to whatever type of the data it is
-
-    // then process it on the basis of that like
-    // 
-
-
-    let data : EngineEvent;
-
-    match data {
-        EngineEvent { event_id, sequence, timestamp, event }=>{
-            match event {
-                EngineEventType::Onramp(x)=>{
-                    // just save it as a transaction event
-                    // not much nonsence like balances and all being maintained in the engine
-                    // so we good with that
-
-
-                },
-                EngineEventType::Offramp(x)=>{
-
-                    // yep yet another balance change event,
-                    // save it as a some kinda 
-
-                },
-                EngineEventType::Fill(x)=>{
-                    // fill is a table in the db
-                    // so insgest it like that
-                    // table already exists
-
-
-                },
-                EngineEventType::FundingPayment(x)=>{
-
-                    // this is also going in as a transaction type
-                    // but more like enginer transaction
-
-                },
-                EngineEventType::Adl(x)=>{
-                    // gonna leave it todo for now
-                    // yeah if adl is done then the engine just deleverages the system right
-                    // so yea at max going to be a transaction
-
-
-                },
-                EngineEventType::Candle(x)=>{
-
-                    // this gets it's own processing head
-                    // it is going inside the timeseries db so yeah
-
-                },
-                EngineEventType::Liquidation(x)=>{
-                    // now this one
-                    // so basically this one is going to be 
-                    // what??? another transaction type that's it
-
-
-                },
-                EngineEventType::Order(x)=>{
-                    // yea this is going to be created from the 
-                    // 
-
-
-                },
-                EngineEventType::Ticker(x)=>{
-                    // idk what the fuck this one is for
-                    // it just existence 
-
-
-
-                },
-            }
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pools = DbPools::init().await?;
+    db::ensure_schema_synced(&pools).await?;
+    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1/".into());
+    let client = redis::Client::open(url)?;
+    eprintln!("db-poller started stream={EVENTS}");
+    loop {
+        if let Err(error) = consume(&client, &pools).await {
+            eprintln!("db-poller stopped reading error={error}, retrying");
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
-
-
-
 }
 
-
-
-
-
-// so basically what am i going to do with this one
-
-// there is stream 
-// which is what??
-// is it the freaking the bloody what ???
-// umm so this is basically what??? 
-
-
-// pick up stuff from the db-processor
-// pick up the fills and add them in the db
-// add the stuff in the transactions 
-// 
+async fn consume(
+    client: &redis::Client,
+    pools: &DbPools,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _projection_lease = repository::projection_lease(&pools.app_db).await?;
+    let mut conn = client.get_multiplexed_async_connection().await?;
+    let group: redis::RedisResult<()> = conn.xgroup_create_mkstream(EVENTS, GROUP, "0").await;
+    if let Err(error) = group {
+        if error.code() != Some("BUSYGROUP") {
+            return Err(error.into());
+        }
+    }
+    let mut pending = true;
+    loop {
+        let options = StreamReadOptions::default()
+            .group(GROUP, "projection")
+            .count(256);
+        let (start, options) = if pending {
+            ("0", options)
+        } else {
+            (">", options.block(2000))
+        };
+        let batch: StreamReadReply = conn.xread_options(&[EVENTS], &[start], &options).await?;
+        let mut ids = Vec::new();
+        let mut events = Vec::new();
+        for entry in batch.keys.into_iter().flat_map(|stream| stream.ids) {
+            let payload: String = entry.get("payload").ok_or("missing event payload")?;
+            events.push(serde_json::from_str::<Event>(&payload)?);
+            ids.push(entry.id);
+        }
+        let Some(last) = events.last() else {
+            pending = false;
+            continue;
+        };
+        repository::project_events(pools, &events).await?;
+        let _: usize = conn.xack(EVENTS, GROUP, &ids).await?;
+        eprintln!(
+            "db-poller projected events={} last_sequence={}",
+            events.len(),
+            last.sequence
+        );
+    }
+}
