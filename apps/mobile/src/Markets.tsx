@@ -167,11 +167,18 @@ export function MarketDetail({ market, token, quote, liveDepth, trades, favorite
       </Row>
       <Row style={{ justifyContent: "space-between" }} gap={8}>
         <Segments items={["15m", "1h", "4h", "1d"]} value={interval} onChange={(value) => setInterval(value as ChartRange)} variant="range" />
-        <Pressable accessibilityRole="button" accessibilityLabel="Chart settings" onPress={() => setSettings(true)}>
-          <Row gap={4} style={{ paddingHorizontal: 8, paddingVertical: 5, borderRadius: 12, backgroundColor: colors.sf2 }}>
-            <T size={11}>{style}</T><ChevronDown size={11} color={colors.mu} />
-          </Row>
-        </Pressable>
+        <Row gap={5}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Show OHLC chart"
+            accessibilityState={{ selected: style === "OHLC" }} onPress={() => setStyle("OHLC")} hitSlop={4}
+            style={{ paddingHorizontal: 8, paddingVertical: 8, borderRadius: 12, backgroundColor: style === "OHLC" ? colors.pr : colors.sf2 }}>
+            <T size={11} color={style === "OHLC" ? colors.pt : colors.tx}>OHLC</T>
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Chart settings" onPress={() => setSettings(true)}>
+            <Row gap={4} style={{ paddingHorizontal: 8, paddingVertical: 8, borderRadius: 12, backgroundColor: colors.sf2 }}>
+              <T size={11}>{style === "OHLC" ? "Style" : style}</T><ChevronDown size={11} color={colors.mu} />
+            </Row>
+          </Pressable>
+        </Row>
       </Row>
       {candles.error ? <T color={colors.dn}>{candles.error}</T> : <PriceChart candles={[...windowCandles].reverse()} variant={style} {...{ alternate, average, volume }} />}
       <Segments items={["Order book", "Trades", "Info"]} value={tab} onChange={setTab} variant="ticket" />

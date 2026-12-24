@@ -52,7 +52,7 @@ export function PriceChart({
 
   return (
     <View onLayout={({ nativeEvent }) => setWidth(Math.max(1, nativeEvent.layout.width))}
-      accessibilityRole="image" accessibilityLabel={`Price chart, latest ${money(last.close)}`}>
+      accessibilityRole="image" accessibilityLabel={`Price chart, ${variant}, latest ${money(last.close)}`}>
       <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
         <Defs>
           <LinearGradient id={id} x1="0%" x2="0%" y1="0%" y2="100%">

@@ -25,7 +25,7 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number]["name"];
 type Route = Tab | "Detail" | "Ticket" | "Placed" | "Funding" | "Transactions" | "Settings";
-const onboardingVersion = "3";
+const onboardingVersion = "4";
 
 function Coin({ size = 134 }: { size?: number }) {
   return <Image accessibilityIgnoresInvertColors source={coin} style={{ width: size, height: size, borderRadius: size / 2 }} />;
