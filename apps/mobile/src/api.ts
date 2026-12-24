@@ -13,3 +13,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   return data as T;
 }
+
+export function mutationKey() {
+  return `nova-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}

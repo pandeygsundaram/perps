@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ImageBackground, Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
+import { ImageBackground, Platform, Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useVideoPlayer, VideoView } from "expo-video";
 import Svg, { Defs, LinearGradient, Path, Rect, Stop } from "react-native-svg";
@@ -7,14 +7,14 @@ import { T } from "./components";
 
 const slides = [
   {
-    title: "Flexible trading",
-    description: "Discover markets and manage your trades in one place.",
+    title: "Trade crypto your way",
+    description: "Explore markets and manage your trades in one calm place, any hour.",
     image: require("../assets/onboarding-1.jpg"),
     video: require("../assets/onboarding-1.mp4"),
   },
   {
-    title: "Multiple markets",
-    description: "Explore perpetual futures and track your positions with Nova.",
+    title: "Every coin",
+    description: "Discover perpetual markets and track your positions.",
     image: require("../assets/onboarding-2.jpg"),
     video: require("../assets/onboarding-2.mp4"),
   },
@@ -23,10 +23,11 @@ const slides = [
 const panelPath = "M64 40H146Q158 40 166 30L179 14Q185 7 197 7H229Q241 7 247 14L260 30Q268 40 280 40H362Q380 40 393 53L411 71Q422 82 422 99V322Q422 338 410 350L388 372Q376 384 360 384H66Q50 384 38 372L16 350Q4 338 4 322V99Q4 82 15 71L33 53Q46 40 64 40Z";
 const buttonPath = "M11 2H317Q325 2 331 8L344 21Q350 27 350 36V67Q350 76 341 76H35Q26 76 20 70L8 58Q2 52 2 43V13Q2 2 11 2Z";
 
-function SlideMotion({ source }: { source: number }) {
+function SlideMotion({ source, size }: { source: number; size: number }) {
+  const [ready, setReady] = useState(false);
   const player = useVideoPlayer(source, (video) => {
     video.muted = true;
-    video.play();
+    if (Platform.OS !== "web") video.play();
   });
 
   return (
@@ -35,7 +36,11 @@ function SlideMotion({ source }: { source: number }) {
       nativeControls={false}
       contentFit="contain"
       surfaceType="textureView"
-      style={StyleSheet.absoluteFill}
+      onFirstFrameRender={() => {
+        if (Platform.OS === "web") player.play();
+        setReady(true);
+      }}
+      style={{ position: "absolute", top: 0, left: 0, width: size, height: size, opacity: ready ? 1 : 0 }}
     />
   );
 }
@@ -44,7 +49,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
   const [step, setStep] = useState(0);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const scale = Math.min((width - insets.left - insets.right) / 454, (height - insets.top - insets.bottom) / 984);
+  const scale = Math.max(0.1, Math.min((width - insets.left - insets.right) / 454, (height - insets.top - insets.bottom) / 984));
   const slide = slides[step];
   const last = step === slides.length - 1;
 
@@ -62,14 +67,13 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
         <Rect width="100%" height="100%" fill="url(#background)" />
       </Svg>
       <View style={[styles.frame, { width: 454 * scale, height: 984 * scale }]}>
-        <T family="heading" size={22 * scale} weight={600} color="#fff" style={{ marginTop: 24 * scale }}>Nova</T>
-        <View style={[styles.progress, { top: 75 * scale, width: 430 * scale }]} accessibilityLabel={`Step ${step + 1} of ${slides.length}`}>
+        <View style={[styles.progress, { top: 24 * scale, width: 430 * scale }]} accessibilityLabel={`Step ${step + 1} of ${slides.length}`}>
           {slides.map(({ title }, index) => (
-            <View key={title} style={[styles.track, { height: 4 * scale }, index <= step && styles.active]} />
+            <View key={title} style={[styles.track, { height: 4 * scale }, index === step && styles.active]} />
           ))}
         </View>
-        <ImageBackground source={slide.image} style={[styles.motion, { top: 97 * scale, width: 430 * scale, height: 430 * scale }]} resizeMode="contain">
-          <SlideMotion key={step} source={slide.video} />
+        <ImageBackground source={slide.image} style={[styles.motion, { top: 77 * scale, width: 430 * scale, height: 430 * scale }]} resizeMode="contain">
+          <SlideMotion key={step} source={slide.video} size={430 * scale} />
         </ImageBackground>
         <View style={[styles.panel, { bottom: 36 * scale, width: 426 * scale, height: 390 * scale }]}>
           <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" viewBox="0 0 426 390">
@@ -105,7 +109,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
 const styles = StyleSheet.create({
   screen: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: "#000" },
   frame: { alignItems: "center" },
-  motion: { position: "absolute", backgroundColor: "#000" },
+  motion: { position: "absolute", backgroundColor: "#000", overflow: "hidden" },
   panel: { position: "absolute", alignItems: "center" },
   progress: { position: "absolute", flexDirection: "row", gap: 6 },
   track: { flex: 1, backgroundColor: "#303030", borderRadius: 2 },

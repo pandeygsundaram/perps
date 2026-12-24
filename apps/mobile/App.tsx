@@ -1,57 +1,58 @@
 import React, { useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  BackHandler,
-  KeyboardAvoidingView,
-  Platform,
-  View,
-} from "react-native";
+import { ActivityIndicator, BackHandler, Image, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useFonts } from "expo-font";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
-import {
-  initialOrders,
-  Order,
-  OrderType,
-  Route,
-  Side,
-  Stock,
-  stocks,
-} from "./src/data";
-import { palettes, ThemeContext, ThemeMode } from "./src/theme";
-import { Button, Row, Screen, T } from "./src/components";
-import { request } from "./src/api";
-import { LiveMarkets } from "./src/LiveMarkets";
+import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
+import { Funding, Orders, Positions, Transactions } from "./src/Account";
+import { Button, Card, Col, Row, Screen, T } from "./src/components";
+import { Balance, Candle, label, Market, markets, money, Receipt, Transaction } from "./src/exchange";
+import { MarketDetail, MarketList, useTickers } from "./src/Markets";
 import { Onboarding } from "./src/Onboarding";
-import * as Screens from "./src/screens";
+import { OrderTicket } from "./src/OrderTicket";
+import { PriceChart } from "./src/PriceChart";
+import { SignIn } from "./src/SignIn";
+import { palettes, ThemeContext, ThemeMode, useTheme } from "./src/theme";
+import { useApi } from "./src/useApi";
 
-const routeNames: Route[] = [
-  "Welcome",
-  "SignIn",
-  "Home",
-  "Markets",
-  "Detail",
-  "Ticket",
-  "Placed",
-  "Portfolio",
-  "Orders",
-  "Profile",
-];
-function initialPreview() {
-  if (Platform.OS !== "web") return { screen: "Welcome" as Route, theme: null };
-  const params = new URLSearchParams(window.location.search);
-  const screen = params.get("screen");
-  const theme = params.get("theme");
-  return {
-    screen: routeNames.includes(screen as Route)
-      ? (screen as Route)
-      : ("Welcome" as Route),
-    theme: theme === "light" || theme === "dark" ? theme : null,
-  };
+const coin = require("./assets/nova-coin.jpg");
+const tabs = [
+  { name: "Home", icon: "⌂" }, { name: "Markets", icon: "▥" },
+  { name: "Trade", icon: "⇄" }, { name: "Orders", icon: "▤" }, { name: "Wallet", icon: "▱" },
+] as const;
+type Tab = typeof tabs[number]["name"];
+type Route = Tab | "Detail" | "Ticket" | "Placed" | "Funding" | "Transactions" | "Settings";
+const onboardingVersion = "3";
+
+function Coin({ size = 134 }: { size?: number }) {
+  return <Image accessibilityIgnoresInvertColors source={coin} style={{ width: size, height: size, borderRadius: size / 2 }} />;
 }
-const preview = initialPreview();
-const onboardingVersion = "2";
+
+function Entry({ onStart, onLogin }: { onStart: () => void; onLogin: () => void }) {
+  return (
+    <View style={{ flex: 1, backgroundColor: "#1c0c07" }}>
+      <Svg width="100%" height="100%" style={StyleSheet.absoluteFill}>
+        <Defs><RadialGradient id="entry-glow" cx="50%" cy="40%" rx="65%" ry="45%">
+          <Stop offset="0%" stopColor="#813311" /><Stop offset="100%" stopColor="#1c0c07" />
+        </RadialGradient></Defs>
+        <Rect width="100%" height="100%" fill="url(#entry-glow)" />
+      </Svg>
+      <Col gap={18} style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+        <Coin />
+        <T size={33} weight={600} color="#fff3e8">Nova</T>
+        <T color="#f2d8ca">Your entry point to crypto, calmly.</T>
+      </Col>
+      <Col gap={8} style={{ padding: 24 }}>
+        <Button onPress={onStart}>Get started</Button>
+        <Button kind="ghost" onPress={onLogin} style={{ backgroundColor: "#1c0c07", borderColor: "#754633" }}>
+          <T color="#fff3e8">I already have an account</T>
+        </Button>
+      </Col>
+    </View>
+  );
+}
+
 export default function App() {
   const [loaded, fontError] = useFonts({
     Inter_400Regular: require("./assets/fonts/Inter-400.ttf"),
@@ -63,212 +64,237 @@ export default function App() {
     IBMPlexMono_500Medium: require("./assets/fonts/IBMPlexMono-500.ttf"),
     IBMPlexMono_600SemiBold: require("./assets/fonts/IBMPlexMono-600.ttf"),
   });
-  const [mode, setMode] = useState<ThemeMode>(
-    (preview.theme as ThemeMode) ?? "dark",
-  );
-  const [preferencesReady, setPreferencesReady] = useState(false);
-  const [register, setRegister] = useState(false);
-  const [balanceRevision, setBalanceRevision] = useState(0);
-  const [token, setToken] = useState<string | null>(null);
-  const [availableBalance, setAvailableBalance] = useState<number | null>(null);
-  const [replayingOnboarding, setReplayingOnboarding] = useState(false);
+  const [mode, setMode] = useState<ThemeMode>("dark");
+  const [ready, setReady] = useState(false);
+  const [entry, setEntry] = useState<"Splash" | "Tour" | "Auth">("Splash");
   const [onboarded, setOnboarded] = useState(false);
-  const [history, setHistory] = useState<Route[]>([preview.screen]);
-  const [stock, setStock] = useState<Stock>(stocks[0]);
-  const [side, setSide] = useState<Side>("Buy");
-  const [orders, setOrders] = useState<Order[]>(initialOrders);
-  const [lastOrder, setLastOrder] = useState<Order | null>(
-    preview.screen === "Placed"
-      ? {
-          id: "preview",
-          symbol: "AAPL",
-          side: "Buy",
-          quantity: 10,
-          type: "Market",
-          price: 182.38,
-          time: "09:42",
-          day: "Today",
-          status: "EXECUTED",
-        }
-      : null,
-  );
-  const [watchlist, setWatchlist] = useState(stocks.map((item) => item.symbol));
-  const route = history[history.length - 1];
+  const [register, setRegister] = useState(false);
+  const [token, setToken] = useState<string | null>(null);
+  const [replay, setReplay] = useState(false);
   const colors = palettes[mode];
+
   useEffect(() => {
-    AsyncStorage.multiGet(["nova.appearance", "nova.onboarding.completed"])
-      .then(([[, saved], [, completed]]) => {
-        setOnboarded(completed === onboardingVersion);
-        if (!preview.theme && (saved === "dark" || saved === "light"))
-          setMode(saved);
-      })
-      .catch(() => {})
-      .finally(() => setPreferencesReady(true));
+    AsyncStorage.multiGet(["nova.appearance", "nova.onboarding.completed"]).then(([[, appearance], [, version]]) => {
+      if (appearance === "light" || appearance === "dark") setMode(appearance);
+      setOnboarded(version === onboardingVersion);
+    }).catch(() => {}).finally(() => setReady(true));
   }, []);
-  useEffect(() => {
-    if (!token) return;
-    const controller = new AbortController();
-    request<{ available: number }>("/balance/equity", {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: controller.signal,
-    }).then(({ available }) => setAvailableBalance(available / 100)).catch(() => {
-      if (!controller.signal.aborted) setAvailableBalance(null);
-    });
-    return () => controller.abort();
-  }, [token, balanceRevision]);
   function toggle() {
-    setMode((previous) => {
-      const next = previous === "dark" ? "light" : "dark";
-      AsyncStorage.setItem("nova.appearance", next).catch(() => {});
-      return next;
-    });
+    const next = mode === "dark" ? "light" : "dark";
+    setMode(next);
+    void AsyncStorage.setItem("nova.appearance", next).catch(() => {});
   }
-  function navigate(next: Route) {
-    if (next === "Welcome") {
-      setToken(null);
-      setAvailableBalance(null);
-    }
-    setHistory((previous) =>
-      next === "Welcome" || next === "Home" ? [next] : [...previous, next],
-    );
+  function openAuth(create: boolean) {
+    setRegister(create);
+    setEntry("Auth");
   }
-  function back() {
-    setHistory((previous) =>
-      previous.length > 1 ? previous.slice(0, -1) : ["Home"],
-    );
+  function finishTour() {
+    setOnboarded(true);
+    void AsyncStorage.setItem("nova.onboarding.completed", onboardingVersion).catch(() => {});
+    if (replay) setReplay(false);
+    else openAuth(true);
   }
   useEffect(() => {
-    if (Platform.OS !== "android") return;
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (route === "Home" || route === "Welcome") return false;
-      back();
+    if (token && !replay) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (replay) setReplay(false);
+      else if (entry !== "Splash") setEntry("Splash");
+      else return false;
       return true;
     });
-    return () => sub.remove();
-  }, [route]);
-  function submit(quantity: number, type: OrderType, price: number) {
-    const order: Order = {
-      id: String(Date.now()),
-      symbol: stock.symbol,
-      side,
-      quantity,
-      type,
-      price: type === "Market" && stock.symbol === "AAPL" ? 182.38 : price,
-      time: new Date().toLocaleTimeString("en-GB", {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-      day: "Today",
-      status: type === "Market" ? "EXECUTED" : "OPEN",
-    };
-    setLastOrder(order);
-    setOrders((previous) => [order, ...previous]);
-    navigate("Placed");
-  }
-  const screenProps: Screens.ScreenProps = {
-    navigate,
-    replayOnboarding: () => setReplayingOnboarding(true),
-    openAuth: (create) => {
-      setRegister(create);
-      if (route !== "SignIn") navigate("SignIn");
-    },
-    register,
-    signedIn: (session) => {
-      setToken(session);
-      navigate("Home");
-    },
-    availableBalance,
-    back,
-    stock,
-    selectStock: (value) => {
-      setStock(value);
-      navigate("Detail");
-    },
-    side,
-    trade: (value) => {
-      setSide(value);
-      navigate("Ticket");
-    },
-    orders,
-    submit,
-    lastOrder,
-    cancel: (id) =>
-      setOrders((previous) =>
-        previous.map((order) =>
-          order.id === id ? { ...order, status: "CANCELLED" } : order,
-        ),
-      ),
-    watchlist,
-    toggleWatchlist: (symbol) =>
-      setWatchlist((previous) =>
-        previous.includes(symbol)
-          ? previous.filter((value) => value !== symbol)
-          : [...previous, symbol],
-      ),
-  };
-  const CurrentScreen = Screens[route];
-  const accountNavigation = (
-    <Row gap={12} style={{ padding: 12 }}>
-      <Button kind="ghost" onPress={() => navigate("Home")}>Account</Button>
-      <Button kind="ghost" onPress={() => navigate("Markets")}>Markets</Button>
-    </Row>
-  );
+    return () => subscription.remove();
+  }, [entry, replay, token]);
   return (
     <ThemeContext.Provider value={{ mode, colors, toggle }}>
       <SafeAreaProvider>
-        <SafeAreaView
-          style={{ flex: 1, backgroundColor: colors.bg }}
-          edges={["top", "bottom", "left", "right"]}
-        >
-          <StatusBar style={mode === "dark" ? "light" : "dark"} />
-          {fontError ? (
-            <View style={{ flex: 1, justifyContent: "center", padding: 24 }}>
-              <T>Unable to load the bundled fonts. Restart the app to retry.</T>
-            </View>
-          ) : !loaded || !preferencesReady ? (
-            <View style={{ flex: 1, justifyContent: "center" }}>
-              <ActivityIndicator color={colors.pr} />
-            </View>
-          ) : replayingOnboarding || (!onboarded && route === "Welcome") ? (
-            <Onboarding onComplete={() => {
-              setOnboarded(true);
-              setReplayingOnboarding(false);
-              if (route === "Welcome") navigate("SignIn");
-              AsyncStorage.setItem("nova.onboarding.completed", onboardingVersion).catch(() => {});
-            }} />
-          ) : token ? (
-            route === "Markets" ? (
-              <LiveMarkets
-                token={token}
-                onTrade={() => setBalanceRevision((value) => value + 1)}
-                footer={accountNavigation}
-              />
-            ) : (
-              <Screen footer={accountNavigation}>
-                <T family="heading" size={36} weight={600}>Account</T>
-                <T>Available balance</T>
-                <T family="mono" size={28}>{availableBalance === null ? "Unavailable" : `${availableBalance.toLocaleString()} quote units`}</T>
-                <Button kind="ghost" onPress={() => setBalanceRevision((value) => value + 1)}>Refresh balance</Button>
-                <Button onPress={() => navigate("Markets")}>Browse markets</Button>
-                <Button kind="ghost" onPress={() => setReplayingOnboarding(true)}>Replay onboarding</Button>
-                <Button kind="ghost" onPress={() => navigate("Welcome")}>Sign out</Button>
-              </Screen>
-            )
-          ) : (
-            <KeyboardAvoidingView
-              style={{ flex: 1 }}
-              behavior={Platform.OS === "ios" ? "padding" : undefined}
-            >
-              {["Markets", "Detail", "Ticket", "Placed", "Portfolio", "Orders"].includes(route) && (
-                <View style={{ paddingVertical: 8, paddingHorizontal: 20 }}>
-                  <T size={12} color={colors.mu}>Demo trading · sample data and simulated orders</T>
+        <SafeAreaView style={{ flex: 1, backgroundColor: replay || (!token && entry !== "Auth") ? "#1c0c07" : colors.bg }}>
+          <StatusBar style={mode === "dark" || replay || (!token && entry !== "Auth") ? "light" : "dark"} />
+          {fontError ? <T>Unable to load the bundled fonts. Restart the app to retry.</T> :
+            !loaded || !ready ? <ActivityIndicator style={{ flex: 1 }} color={colors.pr} /> :
+            !token && entry === "Tour" ? <Onboarding onComplete={finishTour} /> :
+            token ? (
+              <>
+                <View style={{ flex: 1, display: replay ? "none" : "flex" }}>
+                  <Exchange token={token} newAccount={register} onReplay={() => setReplay(true)} onSignOut={() => {
+                    setToken(null);
+                    setEntry("Splash");
+                  }} />
                 </View>
-              )}
-              <CurrentScreen key={route} {...screenProps} />
-            </KeyboardAvoidingView>
-          )}
+                {replay && <Onboarding onComplete={finishTour} />}
+              </>
+            ) :
+            entry === "Auth" ? (
+              <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+                <SignIn {...{ register, openAuth }} signedIn={setToken} back={() => setEntry("Splash")} />
+              </KeyboardAvoidingView>
+            ) : <Entry onStart={() => onboarded ? openAuth(true) : setEntry("Tour")} onLogin={() => openAuth(false)} />}
         </SafeAreaView>
       </SafeAreaProvider>
     </ThemeContext.Provider>
+  );
+}
+
+function Exchange({ token, newAccount, onSignOut, onReplay }: {
+  token: string; newAccount: boolean; onSignOut: () => void; onReplay: () => void;
+}) {
+  const { colors, mode, toggle } = useTheme();
+  const [route, setRoute] = useState<Route>(newAccount ? "Funding" : "Home");
+  const [setup, setSetup] = useState(newAccount);
+  const [market, setMarket] = useState<Market>(markets[0]);
+  const [returnTab, setReturnTab] = useState<Tab>("Markets");
+  const [ticketFrom, setTicketFrom] = useState<"Home" | "Detail">("Detail");
+  const [side, setSide] = useState<"LONG" | "SHORT">("LONG");
+  const [favorites, setFavorites] = useState<string[]>(markets.map(({ symbol }) => symbol));
+  const [revision, setRevision] = useState(0);
+  const [receipt, setReceipt] = useState<Receipt>();
+  const [ordersTab, setOrdersTab] = useState("Open");
+  const [selectedOrder, setSelectedOrder] = useState<string>();
+  const balance = useApi<Balance>("/balance/equity", token, revision);
+  const quotes = useTickers();
+  useEffect(() => {
+    let mounted = true;
+    AsyncStorage.getItem("nova.favorites").then((value) => {
+      if (mounted && value) {
+        const saved: unknown = JSON.parse(value);
+        if (Array.isArray(saved)) setFavorites(markets.filter(({ symbol }) => saved.includes(symbol)).map(({ symbol }) => symbol));
+      }
+    }).catch(() => {});
+    return () => { mounted = false; };
+  }, []);
+  const refresh = () => setRevision((value) => value + 1);
+  function open(next: Market, from: Tab) {
+    setMarket(next);
+    setReturnTab(from);
+    setRoute("Detail");
+  }
+  function trade(value: "LONG" | "SHORT", from: "Home" | "Detail") {
+    setSide(value);
+    setTicketFrom(from);
+    setRoute("Ticket");
+  }
+  function closeFunding() {
+    setRoute(setup ? "Home" : "Wallet");
+    setSetup(false);
+  }
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (route === "Home") return false;
+      if (route === "Detail") setRoute(returnTab);
+      else if (route === "Ticket") setRoute(ticketFrom);
+      else if (route === "Transactions") setRoute("Wallet");
+      else if (route === "Funding") closeFunding();
+      else if (route === "Orders" && selectedOrder) setSelectedOrder(undefined);
+      else setRoute("Home");
+      return true;
+    });
+    return () => subscription.remove();
+  }, [route, returnTab, ticketFrom, setup, selectedOrder]);
+  const footer = (
+    <Row style={{ paddingVertical: 8, borderTopWidth: 1, borderColor: colors.ln, backgroundColor: colors.bg }}>
+      {tabs.map(({ name, icon }) => (
+        <Pressable key={name} accessibilityRole="tab" accessibilityState={{ selected: route === name }}
+          onPress={() => { setSelectedOrder(undefined); setOrdersTab("Open"); setRoute(name); }} style={{ flex: 1, alignItems: "center", minHeight: 44 }}>
+          <T size={23} color={route === name ? colors.pr : colors.mu}>{icon}</T>
+          <T size={10} color={route === name ? colors.pr : colors.mu}>{name}</T>
+        </Pressable>
+      ))}
+    </Row>
+  );
+
+  if (route === "Settings") return (
+    <Screen bottom={20}>
+      <Button kind="ghost" onPress={() => setRoute("Home")}>‹ Home</Button>
+      <T family="heading" size={32}>Settings</T>
+      <Button kind="ghost" onPress={toggle}>{mode === "dark" ? "Switch to light mode" : "Switch to dark mode"}</Button>
+      <Button kind="ghost" onPress={onReplay}>Replay onboarding</Button>
+      <Button kind="ghost" onPress={onSignOut}>Sign out</Button>
+    </Screen>
+  );
+  if (route === "Funding") return <Funding token={token} setup={setup} close={closeFunding} onChange={refresh} />;
+  if (route === "Transactions") return <Transactions token={token} revision={revision} back={() => setRoute("Wallet")} />;
+  if (route === "Orders") return <Orders token={token} revision={revision} footer={footer} onChange={refresh} initialOrder={selectedOrder} initialTab={ordersTab} clearOrder={() => setSelectedOrder(undefined)} />;
+  if (route === "Detail") return (
+    <MarketDetail key={market.symbol} token={token} market={market} quote={quotes[market.symbol]} favorite={favorites.includes(market.symbol)}
+      back={() => setRoute(returnTab)} trade={(value) => trade(value, "Detail")} toggleFavorite={() => {
+        const next = favorites.includes(market.symbol) ? favorites.filter((symbol) => symbol !== market.symbol) : [...favorites, market.symbol];
+        setFavorites(next);
+        void AsyncStorage.setItem("nova.favorites", JSON.stringify(next)).catch(() => {});
+      }} />
+  );
+  if (route === "Ticket") return (
+    <OrderTicket token={token} market={market} initialSide={side} balance={balance.data} back={() => setRoute(ticketFrom)}
+      complete={(order) => { setReceipt(order); refresh(); setRoute("Placed"); }} />
+  );
+  if (route === "Placed" && receipt) return (
+    <View style={{ flex: 1, backgroundColor: "#bd4615", padding: 24, justifyContent: "space-between" }}>
+      <Col gap={20} style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+        <Coin />
+        <T size={36} family="heading" color="#fff3e8">{receipt.status === "Stop scheduled" ? "Stop scheduled" : receipt.status === "Cancelled" ? "Order closed" : "Order placed"}</T>
+        <T size={22} color="#fff3e8">{market.pair} · {label(receipt.status)}</T>
+        <T color="#fff3e8">{receipt.filled_qty} contracts filled</T>
+      </Col>
+      <Col gap={10}>
+        <Button kind="ghost" onPress={() => { setSelectedOrder(receipt.status === "Stop scheduled" ? undefined : receipt.id); setOrdersTab(receipt.status === "Stop scheduled" ? "Stops" : "Open"); setRoute("Orders"); }}>
+          <T color="#fff3e8">{receipt.status === "Stop scheduled" ? "View stops" : "View order"}</T>
+        </Button>
+        <Button onPress={() => setRoute("Home")}>Back to home</Button>
+      </Col>
+    </View>
+  );
+  if (route === "Wallet" || route === "Home") return (
+    <Overview key={route} wallet={route === "Wallet"} {...{ token, revision, quotes, favorites, footer }}
+      balance={balance.data} balanceError={balance.error}
+      open={(next) => open(next, route)} browse={() => setRoute("Markets")} funding={() => setRoute("Funding")}
+      transactions={() => setRoute("Transactions")} settings={() => setRoute("Settings")} refresh={refresh}
+      trade={(value) => { setMarket(markets[0]); trade(value, "Home"); }} />
+  );
+  return (
+    <Screen footer={footer} bottom={20}>
+      <T family="heading" size={32}>{route === "Trade" ? "Trade" : "Markets"}</T>
+      <MarketList quotes={quotes} favorites={favorites} open={(next) => open(next, route === "Trade" ? "Trade" : "Markets")} />
+    </Screen>
+  );
+}
+
+function Overview({ wallet, token, balance, balanceError, revision, quotes, favorites, footer, open, browse, funding, transactions, settings, refresh, trade }: {
+  wallet: boolean; token: string; balance?: Balance; balanceError?: string; revision: number;
+  quotes: ReturnType<typeof useTickers>; favorites: string[]; footer: React.ReactNode;
+  open: (market: Market) => void; browse: () => void; funding: () => void; transactions: () => void;
+  settings: () => void; refresh: () => void; trade: (side: "LONG" | "SHORT") => void;
+}) {
+  const { colors } = useTheme();
+  const ledger = useApi<Transaction[]>("/balance/transactions", token, revision);
+  const chart: Candle[] = [...(ledger.data ?? [])].reverse().map(({ id, balance_after }) => ({
+    time: id, open: balance_after, high: balance_after, low: balance_after, close: balance_after, volume: 0,
+  }));
+  return (
+    <Screen footer={footer} bottom={20}>
+      <Row style={{ alignItems: "center", justifyContent: "space-between" }}>
+        <T family="heading" size={31}>{wallet ? "Wallet" : "Portfolio"}</T>
+        <Button kind="ghost" style={{ paddingHorizontal: 14 }} onPress={wallet ? transactions : settings}>{wallet ? "History" : "Settings"}</Button>
+      </Row>
+      <Col gap={6}>
+        <T size={11} family="mono" color={colors.mu}>TOTAL BALANCE · QUOTE UNITS</T>
+        <T family="heading" size={42}>{balance ? money(balance.available + balance.locked) : "—"}</T>
+        <T color={colors.mu}>{balanceError || (balance ? `${money(balance.available)} available · ${money(balance.locked)} locked` : "Loading balance…")}</T>
+      </Col>
+      <Card>
+        <T size={12} weight={600}>Balance history</T>
+        {ledger.error ? <T color={colors.mu}>{ledger.error}</T> :
+          chart.length >= 2 ? <PriceChart candles={chart} height={125} /> : <T color={colors.mu}>{ledger.data ? "Balance history appears after multiple transactions." : "Loading balance history…"}</T>}
+      </Card>
+      <Row gap={8}>
+        {!wallet && <>
+          <Button kind="ghost" style={{ flex: 1 }} onPress={() => trade("LONG")}>Buy BTC</Button>
+          <Button kind="ghost" style={{ flex: 1 }} onPress={() => trade("SHORT")}>Sell BTC</Button>
+        </>}
+        <Button style={{ flex: 1 }} onPress={funding}>{wallet ? "Transfer test balance" : "Deposit"}</Button>
+      </Row>
+      <Row style={{ alignItems: "center", justifyContent: "space-between" }}>
+        <T size={19} weight={600}>{wallet ? "Positions" : "Watchlist"}</T>
+        <Button kind="ghost" style={{ paddingHorizontal: 12 }} onPress={wallet ? refresh : browse}>{wallet ? "Refresh" : "See all"}</Button>
+      </Row>
+      {wallet ? <Positions token={token} revision={revision} open={open} /> : <MarketList watchlist {...{ quotes, favorites, open }} />}
+    </Screen>
   );
 }
