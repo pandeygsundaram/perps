@@ -93,13 +93,42 @@ impl State {
         let user = request.user_id;
         let system_command = matches!(
             request.command,
-            Command::MarkPrice { .. } | Command::AddMarket { .. } | Command::ApplyFunding { .. }
+            Command::MarkPrice { .. }
+                | Command::AddMarket { .. }
+                | Command::ApplyFunding { .. }
+                | Command::DemoMarketTick { .. }
         );
-        let public_query = matches!(request.command, Command::GetOrderbook { .. });
+        let public_query = matches!(
+            request.command,
+            Command::GetOrderbook { .. } | Command::GetMarkets
+        );
         if (system_command && user != 0) || (!system_command && !public_query && user <= 0) {
             return Err("invalid command principal".into());
         }
         match request.command {
+            Command::GetMarkets => Ok(json!(self.markets.iter().map(|(symbol, market)| {
+                let mark = (market.mark > 0 && market.mark_timestamp >= now.saturating_sub(30_000))
+                    .then_some(market.mark);
+                json!({"symbol": symbol, "mark_price": mark, "max_leverage": market.max_leverage})
+            }).collect::<Vec<_>>())),
+            Command::DemoMarketTick {
+                market,
+                maker,
+                taker,
+                quote,
+            } => {
+                self.demo_tick(
+                    &market,
+                    maker,
+                    taker,
+                    quote,
+                    &request.request_id,
+                    now,
+                    events,
+                    workers,
+                )
+                .await
+            }
             Command::GetBalance => Ok(json!(self.balances.get(&user).copied().unwrap_or_default())),
             Command::AddBalance { amount } | Command::WithdrawBalance { amount } => {
                 if amount <= 0 {
@@ -496,6 +525,132 @@ impl State {
             post_only: false,
             reduce_only: true,
         })
+    }
+
+    async fn demo_tick(
+        &mut self,
+        symbol: &str,
+        maker: i32,
+        taker: i32,
+        quote: bool,
+        request_id: &str,
+        now: i64,
+        events: &mut Vec<EventData>,
+        workers: &mut MarketWorkers,
+    ) -> EngineResult<Value> {
+        if !DEMO_MARKETS.contains(&symbol) || maker <= 0 || taker <= 0 || maker == taker {
+            return Err("invalid demo market configuration".into());
+        }
+        let market = self.markets.entry(symbol.into()).or_insert_with(|| Market {
+            mark: 0,
+            mark_timestamp: 0,
+            funding_period: 0,
+            max_leverage: 10,
+            book: Book::default(),
+        });
+        for id in market.book.user_orders_newest_first(maker) {
+            if id.starts_with("demo-mm:") {
+                let (_, mut order) = market.book.remove(&id).ok_or("missing demo quote")?;
+                cancel(&mut self.balances, &mut order, events)?;
+            }
+        }
+        if !quote || market.mark < 2 || market.mark_timestamp < now.saturating_sub(10_000) {
+            return Ok(json!({"quoted": false}));
+        }
+
+        let mark = market.mark;
+        let spread = (mark / 1_250).max(1);
+        let (bids, asks) = market.book.depth();
+        let positions = self.positions.get(symbol);
+        let inventory = |user| {
+            positions
+                .and_then(|orders| orders.get(&user))
+                .map_or(0, |p| p.qty)
+        };
+        let maker_inventory = inventory(maker);
+        let taker_inventory = inventory(taker);
+        let mut quotes = Vec::new();
+        for (side, price, opposite) in [
+            (Side::Long, mark - spread, asks.first()),
+            (Side::Short, mark.saturating_add(spread), bids.first()),
+        ] {
+            let room = 3 - maker_inventory * side.sign();
+            if room <= 0 || opposite.is_some_and(|level| (price - level.price) * side.sign() >= 0) {
+                continue;
+            }
+            let available = self
+                .balances
+                .get(&maker)
+                .map_or(0, |balance| balance.available);
+            let qty = room.min(2).min(available / price);
+            if qty <= 0 {
+                continue;
+            }
+            let order = OrderInput {
+                market: symbol.into(),
+                side,
+                price,
+                qty,
+                leverage: 1,
+                max_slippage: 0,
+                order_type: OrderType::Limit,
+                post_only: true,
+                reduce_only: false,
+            };
+            let id = format!("{request_id}:{}", side.sign());
+            self.place(maker, id.clone(), order, now, events, workers)
+                .await?;
+            quotes.push((side, price, id));
+        }
+
+        // Trade only against this round’s own quotes. User orders retain price-time priority.
+        let preferred = if taker_inventory > 0 {
+            Side::Long
+        } else {
+            Side::Short
+        };
+        quotes.sort_by_key(|(side, _, _)| *side != preferred);
+        for (side, price, id) in quotes {
+            let taker_side = if side == Side::Long {
+                Side::Short
+            } else {
+                Side::Long
+            };
+            if self
+                .balances
+                .get(&taker)
+                .is_none_or(|balance| balance.available < price)
+                || (taker_inventory + taker_side.sign()).abs() > 3
+                || self.markets[symbol]
+                    .book
+                    .matchable(taker_side, price)
+                    .front()
+                    != Some(&id)
+            {
+                continue;
+            }
+            self.place(
+                taker,
+                format!("{request_id}:take"),
+                OrderInput {
+                    market: symbol.into(),
+                    side: taker_side,
+                    price,
+                    qty: 1,
+                    leverage: 1,
+                    max_slippage: 0,
+                    order_type: OrderType::Limit,
+                    post_only: false,
+                    reduce_only: false,
+                },
+                now,
+                events,
+                workers,
+            )
+            .await?;
+            break;
+        }
+        Ok(json!({"quoted": true}))
     }
 
     async fn place(

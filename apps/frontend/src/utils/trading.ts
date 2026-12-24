@@ -8,34 +8,6 @@ export const toNumber = (value: unknown, fallback = 0): number => {
 export const normalizeOrderSide = (side: BackendOrder["side"]): Side =>
   side === "SHORT" || side === "ask" ? "SHORT" : "LONG";
 
-export const mergeIncrementalDepth = (
-  current: OrderBookLevel[],
-  updates: unknown,
-  sort: "asc" | "desc",
-  limit = 10,
-): OrderBookLevel[] => {
-  const normalized = normalizeDepthLevels(updates);
-  const priceMap = new Map<number, number>();
-  for (const lvl of current) {
-    if (Number.isFinite(lvl.price) && Number.isFinite(lvl.qty) && lvl.qty > 0) {
-      priceMap.set(lvl.price, lvl.qty);
-    }
-  }
-  for (const [price, qty] of normalized) {
-    if (qty <= 0) {
-      priceMap.delete(price);
-    } else {
-      priceMap.set(price, qty);
-    }
-  }
-  let sum = 0;
-  return Array.from(priceMap.entries())
-    .map(([price, qty]) => ({ price, qty, total: 0 }))
-    .sort((a, b) => sort === "asc" ? a.price - b.price : b.price - a.price)
-    .slice(0, limit)
-    .map((lvl) => { sum += lvl.qty; return { ...lvl, total: sum }; });
-};
-
 export const normalizeDepthLevels = (levels: unknown): [number, number][] => {
   if (!Array.isArray(levels)) return [];
   return levels.flatMap((level) => {

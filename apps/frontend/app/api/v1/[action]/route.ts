@@ -1,7 +1,6 @@
 import type { NextRequest } from "next/server";
 
 const origin = (process.env.API_INTERNAL_URL || "https://perps-api.0xlocked.in").replace(/\/+$/, "");
-const markets = ["SOLUSDC", "BTCUSDT", "ETHUSDT"];
 type Level = { price: number; quantity: number };
 
 async function proxy(request: NextRequest, { params }: { params: Promise<{ action: string }> }) {
@@ -16,7 +15,7 @@ async function proxy(request: NextRequest, { params }: { params: Promise<{ actio
   let path = "";
   let payload: object | undefined;
   switch (`${method} ${action}`) {
-    case "GET markets": return Response.json({ success: true, markets });
+    case "GET markets": path = "/markets"; break;
     case "GET depth": path = `/markets/${market}/depth`; break;
     case "GET candles": {
       const interval = (query.get("interval") || "1m").toLowerCase();
@@ -68,6 +67,7 @@ async function proxy(request: NextRequest, { params }: { params: Promise<{ actio
     const data = await upstream.json().catch(() => null);
     if (!upstream.ok) return Response.json(data || { error: "Backend request failed." }, { status: upstream.status });
     switch (action) {
+      case "markets": return Response.json({ success: true, ...data });
       case "signin":
       case "signup": return Response.json({ success: true, token: data.token });
       case "balance": return Response.json({ success: true, balance: { available: data.available / 100, locked: data.locked / 100 } });
@@ -75,7 +75,7 @@ async function proxy(request: NextRequest, { params }: { params: Promise<{ actio
         const levels = (rows: Level[]) => rows.map(({ price, quantity }) => [price / 100, quantity]);
         return Response.json({ success: true, bids: levels(data.bids), asks: levels(data.asks) });
       }
-      case "candles": return Response.json({ success: true, candles: data.slice(0, Number(query.get("limit")) || 200).reverse().map((row: { close: number; volume: number }) => ({ ...row, close: Number(row.close) / 100 })) });
+      case "candles": return Response.json({ success: true, candles: data.slice(0, Number(query.get("limit")) || 200).reverse().map((row: { open: number; high: number; low: number; close: number; volume: number }) => ({ ...row, open: row.open / 100, high: row.high / 100, low: row.low / 100, close: row.close / 100 })) });
       case "orders": return Response.json({ success: true, orders: data.map((order: { price: number; filled_qty: number }) => ({ ...order, price: order.price / 100, filledQty: order.filled_qty })) });
       case "position": return Response.json({ success: true, position: data && { market: data.market, type: data.qty < 0 ? "SHORT" : "LONG", qty: Math.abs(data.qty), margin: data.margin / 100, averagePrice: data.entry_price / 100 } });
       case "fills": return Response.json({ success: true, fills: data.filter((fill: { market: string }) => fill.market === query.get("market")).map((fill: { price: number; qty: number; created_at: string }) => ({ ...fill, price: String(fill.price / 100), qty: String(fill.qty), createdAt: fill.created_at })) });

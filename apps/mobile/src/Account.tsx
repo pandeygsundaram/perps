@@ -2,9 +2,9 @@ import React, { useRef, useState } from "react";
 import { Pressable, TextInput, View } from "react-native";
 import { mutationKey, request } from "./api";
 import { Button, Card, Col, Row, Screen, Segments, T } from "./components";
-import { date, Fill, label, markets, money, Order, Position, Transaction, Trigger } from "./exchange";
+import { date, Fill, label, Market, money, Order, Position, Transaction, Trigger } from "./exchange";
 import { useTheme } from "./theme";
-import { useApi } from "./useApi";
+import { useApi, useMarketRequests } from "./useApi";
 
 export function Funding({ token, onChange, close, setup = false }: {
   token: string; onChange: () => void; close: () => void; setup?: boolean;
@@ -61,13 +61,13 @@ export function Funding({ token, onChange, close, setup = false }: {
   );
 }
 
-export function Positions({ token, revision, open }: {
-  token: string; revision: number; open: (market: typeof markets[number]) => void;
+export function Positions({ token, revision, open, markets }: {
+  token: string; revision: number; markets: Market[]; open: (market: Market) => void;
 }) {
   return <Col gap={8}>{markets.map((market) => <PositionRow key={market.symbol} {...{ market, token, revision, open }} />)}</Col>;
 }
 function PositionRow({ market, token, revision, open }: {
-  market: typeof markets[number]; token: string; revision: number; open: (market: typeof markets[number]) => void;
+  market: Market; token: string; revision: number; open: (market: Market) => void;
 }) {
   const result = useApi<Position | null>(`/positions/open/${market.symbol}`, token, revision);
   return (
@@ -106,8 +106,8 @@ export function Transactions({ token, revision, back }: { token: string; revisio
   );
 }
 
-export function Orders({ token, revision, onChange, footer, initialOrder, initialTab = "Open", clearOrder }: {
-  token: string; revision: number; onChange: () => void; footer: React.ReactNode; initialOrder?: string; initialTab?: string; clearOrder: () => void;
+export function Orders({ markets, token, revision, onChange, footer, initialOrder, initialTab = "Open", clearOrder }: {
+  markets: Market[]; token: string; revision: number; onChange: () => void; footer: React.ReactNode; initialOrder?: string; initialTab?: string; clearOrder: () => void;
 }) {
   const { colors } = useTheme();
   const [tab, setTab] = useState(initialTab);
@@ -115,11 +115,8 @@ export function Orders({ token, revision, onChange, footer, initialOrder, initia
   const [selected, setSelected] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const btc = useApi<Order[]>("/orders/BTCUSDT", token, revision);
-  const eth = useApi<Order[]>("/orders/ETHUSDT", token, revision);
-  const sol = useApi<Order[]>("/orders/SOLUSDC", token, revision);
+  const sources = useMarketRequests<Order[]>("/orders", markets, token, revision);
   const fills = useApi<Fill[]>("/fills", token, revision);
-  const sources = [btc, eth, sol];
   const orders = sources.flatMap((source) => source.data ?? []).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   const isOpen = (order: Order) => ["Open", "PartiallyFilled"].includes(order.status);
   const active = selected ?? initialOrder;
@@ -168,7 +165,7 @@ export function Orders({ token, revision, onChange, footer, initialOrder, initia
       ) : <T>{sources.find((source) => source.error)?.error || (sources.every((source) => source.data) ? "Order history may take a moment to update." : "Loading order…")}</T> : (
         <>
           <Segments items={["Open", "History", "Fills", "Stops"]} value={tab} onChange={(next) => { setTab(next); setFilter("All"); }} variant="ticket" />
-          {tab === "Stops" ? <Stops token={token} revision={revision} onChange={onChange} /> : tab === "Fills" ? (
+          {tab === "Stops" ? <Stops markets={markets} token={token} revision={revision} onChange={onChange} /> : tab === "Fills" ? (
             fills.data?.length ? fills.data.map(renderFill) : <T>{fills.error || (fills.data ? "No fills yet." : "Loading fills…")}</T>
           ) : (
             <>
@@ -199,12 +196,9 @@ export function Orders({ token, revision, onChange, footer, initialOrder, initia
   );
 }
 
-function Stops({ token, revision, onChange }: { token: string; revision: number; onChange: () => void }) {
+function Stops({ markets, token, revision, onChange }: { markets: Market[]; token: string; revision: number; onChange: () => void }) {
   const { colors } = useTheme();
-  const btc = useApi<Trigger[]>("/triggers/BTCUSDT", token, revision);
-  const eth = useApi<Trigger[]>("/triggers/ETHUSDT", token, revision);
-  const sol = useApi<Trigger[]>("/triggers/SOLUSDC", token, revision);
-  const sources = [btc, eth, sol];
+  const sources = useMarketRequests<Trigger[]>("/triggers", markets, token, revision);
   const triggers = sources.flatMap((source) => source.data ?? []);
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);

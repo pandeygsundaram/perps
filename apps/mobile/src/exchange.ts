@@ -1,9 +1,17 @@
-export const markets = [
-  { symbol: "BTCUSDT", pair: "BTC/USDT", name: "Bitcoin" },
-  { symbol: "ETHUSDT", pair: "ETH/USDT", name: "Ether" },
-  { symbol: "SOLUSDC", pair: "SOL/USDC", name: "Solana" },
-] as const;
-export type Market = typeof markets[number];
+export type Market = { symbol: string; pair: string; name: string; markPrice: number | null };
+export type MarketCatalog = {
+  simulated: boolean;
+  markets: { symbol: string; mark_price: number | null; max_leverage: number }[];
+};
+const assetNames: Record<string, string> = {
+  BTC: "Bitcoin", ETH: "Ether", SOL: "Solana", BNB: "BNB", XRP: "XRP", ADA: "Cardano",
+};
+
+export function formatMarket({ symbol, mark_price }: MarketCatalog["markets"][number]): Market {
+  const quote = symbol.match(/(USDT|USDC)$/)?.[0];
+  const base = quote ? symbol.slice(0, -quote.length) : symbol;
+  return { symbol, pair: quote ? `${base}/${quote}` : symbol, name: assetNames[base] ?? base, markPrice: mark_price };
+}
 export type Balance = { available: number; locked: number };
 export type Candle = { time: string; open: number; high: number; low: number; close: number; volume: number };
 export type Level = { price: number; quantity: number };

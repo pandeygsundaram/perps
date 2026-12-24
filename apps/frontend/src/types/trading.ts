@@ -94,5 +94,3 @@ export type FillsResponse = {
     createdAt: string;
   }[];
 };
-
-export const SUPPORTED_MARKETS = ["SOLUSDC", "BTCUSDT", "ETHUSDT"] as const;

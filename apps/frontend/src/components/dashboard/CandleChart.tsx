@@ -10,55 +10,21 @@ import {
   type CandlestickData,
   type UTCTimestamp,
 } from "lightweight-charts";
+import { apiRequest } from "../../api";
+import { apiUrl } from "../../config";
 import type { Candle } from "../../types/trading";
 import type { LastTrade } from "../../hooks/useMarketData";
 
-type Timeframe = "1m" | "5m" | "15m" | "1H" | "2H" | "4H" | "1D";
+type Timeframe = "1m" | "5m" | "15m" | "1H" | "4H" | "1D";
 
 const INTERVAL_SEC: Record<Timeframe, number> = {
   "1m":  60,
   "5m":  300,
   "15m": 900,
   "1H":  3_600,
-  "2H":  7_200,
   "4H":  14_400,
   "1D":  86_400,
 };
-
-const SEED_COUNT = 80;
-
-const MARKET_BASE: Record<string, number> = {
-  BTCUSDT: 96420,
-  ETHUSDT: 3120,
-  SOLUSDC: 22.45,
-};
-
-function buildSeedCandles(basePrice: number, intervalSec: number): Candle[] {
-  const now = Math.floor(Date.now() / 1000);
-  const alignedNow = Math.floor(now / intervalSec) * intervalSec;
-  const dp = basePrice >= 1000 ? 2 : basePrice >= 10 ? 3 : 4;
-  let price = basePrice * (0.994 + Math.random() * 0.012);
-  const out: Candle[] = [];
-
-  for (let i = SEED_COUNT - 1; i >= 0; i--) {
-    const time = alignedNow - i * intervalSec;
-    const vol = price * (0.0006 + Math.random() * 0.0008);
-    const open = price;
-    const close = price + (Math.random() - 0.49) * vol;
-    const high = Math.max(open, close) + Math.random() * vol * 0.4;
-    const low = Math.min(open, close) - Math.random() * vol * 0.4;
-    price = close;
-    out.push({
-      time,
-      open: Number(open.toFixed(dp)),
-      high: Number(high.toFixed(dp)),
-      low: Number(low.toFixed(dp)),
-      close: Number(close.toFixed(dp)),
-      volume: Math.floor(80 + Math.random() * 600),
-    });
-  }
-  return out;
-}
 
 interface CandleChartProps {
   market: string;
@@ -72,6 +38,8 @@ export function CandleChart({ market, lastTradedPrice, lastTrade }: CandleChartP
   const seriesRef    = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const candlesRef   = useRef<Candle[]>([]);
   const [timeframe, setTimeframe] = useState<Timeframe>("1m");
+
+  const [historyError, setHistoryError] = useState(false);
 
   // Create chart once
   useEffect(() => {
@@ -126,35 +94,33 @@ export function CandleChart({ market, lastTradedPrice, lastTrade }: CandleChartP
     };
   }, []);
 
-  // Re-seed on market or timeframe change
   useEffect(() => {
-    if (!seriesRef.current || !chartRef.current) return;
-
-    const base    = lastTradedPrice || MARKET_BASE[market] || 100;
-    const candles = buildSeedCandles(base, INTERVAL_SEC[timeframe]);
-    candlesRef.current = candles;
-
-    const data: CandlestickData[] = candles.map((c) => ({
-      time:  c.time as UTCTimestamp,
-      open:  c.open,
-      high:  c.high,
-      low:   c.low,
-      close: c.close,
-    }));
-
-    seriesRef.current.setData(data);
-
-    const len = candles.length;
-    chartRef.current.timeScale().setVisibleLogicalRange({
-      from: Math.max(0, len - 60),
-      to:   len + 6,
+    let active = true;
+    setHistoryError(false);
+    candlesRef.current = [];
+    seriesRef.current?.setData([]);
+    const path = `${apiUrl("/candles")}?market=${encodeURIComponent(market)}&interval=${timeframe.toLowerCase()}`;
+    apiRequest<{ candles: (Omit<Candle, "time"> & { time: string })[] }>(path).then(({ candles }) => {
+      if (!active) return;
+      const history = candles.map((candle) => ({ ...candle, time: Date.parse(candle.time) / 1000 }));
+      const streamed = candlesRef.current;
+      const boundary = history.at(-1)?.time ?? 0;
+      const combined = [...history, ...streamed.filter(({ time }) => time > boundary)];
+      candlesRef.current = combined;
+      const data: CandlestickData[] = combined.map((candle) => ({
+        ...candle, time: candle.time as UTCTimestamp,
+      }));
+      seriesRef.current?.setData(data);
+      chartRef.current?.timeScale().fitContent();
+    }).catch(() => {
+      if (active) setHistoryError(true);
     });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => { active = false; };
   }, [market, timeframe]);
 
   // Live tick update
   useEffect(() => {
-    if (!lastTrade || !seriesRef.current || candlesRef.current.length === 0) return;
+    if (!lastTrade || !seriesRef.current) return;
 
     const intervalSec = INTERVAL_SEC[timeframe];
     const period      = Math.floor(lastTrade.ts / 1000 / intervalSec) * intervalSec;
@@ -162,10 +128,11 @@ export function CandleChart({ market, lastTradedPrice, lastTrade }: CandleChartP
     const last        = candles[candles.length - 1];
 
     let next: Candle;
-    if (period > last.time) {
+    if (last && period < last.time) return;
+    if (!last || period > last.time) {
       next = {
         time:   period,
-        open:   last.close,
+        open:   lastTrade.price,
         high:   lastTrade.price,
         low:    lastTrade.price,
         close:  lastTrade.price,
@@ -193,7 +160,7 @@ export function CandleChart({ market, lastTradedPrice, lastTrade }: CandleChartP
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastTrade]);
 
-  const TF_GROUPS: Timeframe[][] = [["1m", "5m", "15m"], ["1H", "2H", "4H", "1D"]];
+  const TF_GROUPS: Timeframe[][] = [["1m", "5m", "15m"], ["1H", "4H", "1D"]];
 
   return (
     <div className="flex-1 bg-[#0b0e11] flex flex-col border-b border-border relative min-h-[300px]">
@@ -203,10 +170,10 @@ export function CandleChart({ market, lastTradedPrice, lastTrade }: CandleChartP
           {market.replace("_", "-")}
         </span>
         <span className="text-xs font-mono text-muted-foreground">
-          {lastTradedPrice.toLocaleString('en-US', {
+          {lastTradedPrice > 0 ? lastTradedPrice.toLocaleString('en-US', {
             minimumFractionDigits: 2,
             maximumFractionDigits: 4,
-          })}
+          }) : "—"}
         </span>
 
         <div className="flex items-center gap-1 ml-2">
@@ -231,6 +198,7 @@ export function CandleChart({ market, lastTradedPrice, lastTrade }: CandleChartP
         </div>
       </div>
 
+      {historyError && <p role="status" className="px-4 py-2 text-xs">Candle history unavailable.</p>}
       {/* Chart canvas */}
       <div ref={containerRef} className="flex-1" style={{ minHeight: "260px" }} />
     </div>

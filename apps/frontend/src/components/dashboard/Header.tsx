@@ -1,18 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { ChevronDown, Wallet, PlusCircle, LogOut, TrendingUp, TrendingDown } from "lucide-react";
+import { ChevronDown, Wallet, PlusCircle, LogOut } from "lucide-react";
 import type { WsStatus } from "../../types/trading";
-import { SUPPORTED_MARKETS } from "../../types/trading";
 
 interface HeaderProps {
+  markets: string[];
+  simulated: boolean;
   selectedMarket: string;
   onMarketChange: (market: string) => void;
   markPrice: number;
-  priceChange24h: number;
-  priceHigh24h: number;
-  priceLow24h: number;
-  volume24h: number;
   balance: { available: number; locked: number };
   wsStatus: WsStatus;
   userEmail: string | null;
@@ -46,21 +43,17 @@ function Stat({
 }
 
 export function Header({
+  markets,
+  simulated,
   selectedMarket,
   onMarketChange,
   markPrice,
-  priceChange24h,
-  priceHigh24h,
-  priceLow24h,
-  volume24h,
   balance,
   wsStatus,
   userEmail,
   onDepositClick,
   onSignout,
 }: HeaderProps) {
-  const changePositive = priceChange24h >= 0;
-
   return (
     <header className="h-16 border-b border-border bg-surface/60 backdrop-blur-md flex items-center px-6 shrink-0 gap-5">
       {/* Brand */}
@@ -91,7 +84,7 @@ export function Header({
           <ChevronDown className="w-4 h-4 text-muted-foreground" />
         </button>
         <div className="absolute top-10 left-0 w-44 bg-[#141a22] border border-border rounded-xl shadow-2xl hidden group-hover:block z-50 overflow-hidden">
-          {SUPPORTED_MARKETS.map((m) => (
+          {markets.map((m) => (
             <button
               key={m}
               onClick={() => onMarketChange(m)}
@@ -103,37 +96,15 @@ export function Header({
         </div>
       </div>
 
+      {simulated && <span className="text-xs text-muted-foreground">Simulated trading</span>}
+
       {/* Market stats */}
       <div className="hidden md:flex items-center gap-6 text-xs flex-1">
         <Stat
           label="Mark"
-          value={`$${markPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+          value={markPrice > 0 ? `$${markPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
           tone="lime"
         />
-        <Stat
-          label="24h Δ"
-          value={`${changePositive ? "+" : ""}${priceChange24h}%`}
-          tone={changePositive ? "bull" : "bear"}
-        />
-        <Stat
-          label="24h High"
-          value={`$${priceHigh24h.toLocaleString('en-US', { maximumFractionDigits: 2 })}`}
-        />
-        <Stat
-          label="24h Low"
-          value={`$${priceLow24h.toLocaleString('en-US', { maximumFractionDigits: 2 })}`}
-        />
-        <Stat
-          label="Volume"
-          value={`$${volume24h.toLocaleString('en-US')}`}
-        />
-        <div className="ml-2 hidden lg:flex items-center gap-1.5 text-[#848e9c]">
-          {changePositive ? (
-            <TrendingUp className="w-3.5 h-3.5 text-bull" />
-          ) : (
-            <TrendingDown className="w-3.5 h-3.5 text-bear" />
-          )}
-        </div>
       </div>
 
       {/* Right side */}

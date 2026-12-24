@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+pub const DEMO_MARKETS: [&str; 6] = [
+    "BTCUSDT", "ETHUSDT", "SOLUSDC", "BNBUSDT", "XRPUSDT", "ADAUSDT",
+];
+
 pub const COMMANDS: &str = "engine:commands";
 pub const EVENTS: &str = "engine:events";
 pub const REPLIES: &str = "engine:acks";
@@ -86,6 +90,13 @@ pub enum Command {
         max_slippage: i64,
     },
     GetPositions,
+    GetMarkets,
+    DemoMarketTick {
+        market: String,
+        maker: i32,
+        taker: i32,
+        quote: bool,
+    },
     GetOrderbook {
         market: String,
     },

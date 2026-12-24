@@ -1,16 +1,10 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { apiRequest } from "../api";
 import { API_ROUTES } from "../config";
-import { buildOrderBookSide, mergeIncrementalDepth } from "../utils/trading";
+import { buildOrderBookSide } from "../utils/trading";
 import type { DepthResponse, OrderBookLevel } from "../types/trading";
-
-function defaultPrice(market: string) {
-  if (market === "BTCUSDT") return 96420;
-  if (market === "ETHUSDT") return 3120;
-  return 22.45;
-}
 
 export type LastTrade = { price: number; qty: number; ts: number };
 
@@ -19,18 +13,11 @@ export function useMarketData(selectedMarket: string) {
   const [asks, setAsks] = useState<OrderBookLevel[]>([]);
   const [maxTotalVolume, setMaxTotalVolume] = useState(1);
   const [marketError, setMarketError] = useState<string | null>(null);
-  const [lastTradedPrice, setLastTradedPrice] = useState(() => defaultPrice(selectedMarket));
-  const [markPrice, setMarkPrice] = useState(() => defaultPrice(selectedMarket));
-  const [priceHigh24h, setPriceHigh24h] = useState(() => defaultPrice(selectedMarket) * 1.04);
-  const [priceLow24h, setPriceLow24h] = useState(() => defaultPrice(selectedMarket) * 0.97);
-  const [volume24h, setVolume24h] = useState(1420500);
+  const [lastTradedPrice, setLastTradedPrice] = useState(0);
+  const [markPrice, setMarkPrice] = useState(0);
   const [lastTrade, setLastTrade] = useState<LastTrade | null>(null);
-  const bidsRef = useRef<OrderBookLevel[]>([]);
-  const asksRef = useRef<OrderBookLevel[]>([]);
 
   const commitDepth = useCallback((nextBids: OrderBookLevel[], nextAsks: OrderBookLevel[]) => {
-    bidsRef.current = nextBids;
-    asksRef.current = nextAsks;
     setBids(nextBids);
     setAsks(nextAsks);
 
@@ -42,16 +29,10 @@ export function useMarketData(selectedMarket: string) {
     setMaxTotalVolume(maxVol);
   }, []);
 
-  // Reset market stats when market changes
   useEffect(() => {
-    const base = defaultPrice(selectedMarket);
-    setLastTradedPrice(base);
-    setMarkPrice(base);
-    setPriceHigh24h(base * 1.04);
-    setPriceLow24h(base * 0.97);
-    setVolume24h(
-      selectedMarket === "BTCUSDT" ? 82400 : selectedMarket === "ETHUSDT" ? 314000 : 1420500,
-    );
+    setLastTradedPrice(0);
+    setMarkPrice(0);
+    setLastTrade(null);
   }, [selectedMarket]);
 
   const applyDepth = useCallback((rawBids: unknown, rawAsks: unknown) => {
@@ -59,12 +40,6 @@ export function useMarketData(selectedMarket: string) {
     const formattedBids = buildOrderBookSide(rawBids, "desc");
 
     commitDepth(formattedBids, [...formattedAsks].reverse());
-  }, [commitDepth]);
-
-  const applyIncrementalDepth = useCallback((rawBids: unknown, rawAsks: unknown) => {
-    const nextBids = mergeIncrementalDepth(bidsRef.current, rawBids, "desc");
-    const nextAsksAsc = mergeIncrementalDepth(asksRef.current, rawAsks, "asc");
-    commitDepth(nextBids, [...nextAsksAsc].reverse());
   }, [commitDepth]);
 
   const fetchDepth = useCallback(async () => {
@@ -109,12 +84,8 @@ export function useMarketData(selectedMarket: string) {
     marketError,
     lastTradedPrice,
     markPrice,
-    priceHigh24h,
-    priceLow24h,
-    volume24h,
     lastTrade,
     applyDepth,
-    applyIncrementalDepth,
     applyTradeTick,
     applyTickerPrice,
     fetchDepth,

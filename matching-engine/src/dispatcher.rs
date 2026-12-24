@@ -43,6 +43,7 @@ pub fn read_only(command: &Command) -> bool {
             | Command::GetPositions
             | Command::GetTriggers { .. }
             | Command::GetOrderbook { .. }
+            | Command::GetMarkets
     )
 }
 
@@ -51,6 +52,7 @@ pub async fn run(
     tx: mpsc::Sender<Work>,
     snapshot_interval_ms: i64,
 ) -> redis::RedisResult<()> {
+    let demo_enabled = std::env::var("ENABLE_SIMULATED_TRANSFERS").as_deref() == Ok("true");
     let mut connection = client.get_multiplexed_async_connection().await?;
     loop {
         let Some(recovery::Recovered {
@@ -82,10 +84,20 @@ pub async fn run(
                 .into_iter()
                 .flat_map(|key| key.ids)
                 .map(|entry| {
-                    let request = decode(&entry);
+                    let request = decode(&entry).and_then(|request| {
+                        if matches!(request.command, Command::DemoMarketTick { .. })
+                            && !demo_enabled
+                        {
+                            return Err("demo market maker is disabled".into());
+                        }
+                        Ok(request)
+                    });
                     let dedup_key = request.as_ref().ok().and_then(|request| {
                         (!read_only(&request.command)
-                            && !matches!(request.command, Command::MarkPrice { .. }))
+                            && !matches!(
+                                request.command,
+                                Command::MarkPrice { .. } | Command::DemoMarketTick { .. }
+                            ))
                         .then(|| {
                             request
                                 .idempotency_key

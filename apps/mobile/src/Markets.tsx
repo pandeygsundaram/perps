@@ -2,27 +2,34 @@ import React, { useEffect, useState } from "react";
 import { Modal, Pressable, TextInput, View } from "react-native";
 import { wsUrl } from "./api";
 import { Button, Card, Col, Row, Screen, Segments, T } from "./components";
-import { Candle, Depth, Market, markets, money, Position } from "./exchange";
+import { Candle, Depth, Market, money, Position } from "./exchange";
 import { ChartStyle, PriceChart } from "./PriceChart";
 import { useTheme } from "./theme";
 import { useApi } from "./useApi";
 
 type Ticker = { symbol: string; last_price: number; high_24h: number; low_24h: number };
-export function useTickers() {
+export function useMarketStream(markets: Market[], detailSymbol?: string) {
   const [quotes, setQuotes] = useState<Record<string, Ticker>>({});
+  const [depth, setDepth] = useState<(Depth & { symbol: string })>();
   useEffect(() => {
+    if (!markets.length) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let socket: WebSocket;
     function connect() {
       socket = new WebSocket(wsUrl);
       socket.onopen = () => {
-        if (active) socket.send(JSON.stringify({ method: "SUBSCRIBE", params: markets.map(({ symbol }) => `ticker.${symbol}`) }));
+        const params = markets.map(({ symbol }) => `ticker.${symbol}`);
+        if (detailSymbol) params.push(`depth.${detailSymbol}`);
+        if (active) socket.send(JSON.stringify({ method: "SUBSCRIBE", params }));
       };
       socket.onmessage = ({ data }) => {
         if (!active || typeof data !== "string") return;
         try {
-          const { Ticker: ticker } = JSON.parse(data) as { Ticker?: Ticker };
+          const { Ticker: ticker, Depth: snapshot } = JSON.parse(data) as {
+            Ticker?: Ticker; Depth?: Depth & { symbol: string };
+          };
+          if (snapshot && snapshot.symbol === detailSymbol) setDepth(snapshot);
           if (ticker && Number.isFinite(ticker.last_price) && ticker.last_price > 0) {
             setQuotes((previous) => ({ ...previous, [ticker.symbol]: ticker }));
           }
@@ -33,6 +40,7 @@ export function useTickers() {
       socket.onclose = () => {
         if (!active) return;
         setQuotes({});
+        setDepth(undefined);
         timer = setTimeout(connect, 3000);
       };
     }
@@ -42,12 +50,12 @@ export function useTickers() {
       clearTimeout(timer);
       socket.close();
     };
-  }, []);
-  return quotes;
+  }, [markets, detailSymbol]);
+  return { quotes, depth: depth?.symbol === detailSymbol ? depth : undefined };
 }
 
-export function MarketList({ quotes, favorites, open, watchlist = false }: {
-  quotes: Record<string, Ticker>; favorites: string[]; open: (market: Market) => void; watchlist?: boolean;
+export function MarketList({ markets, quotes, favorites, open, watchlist = false }: {
+  markets: Market[]; quotes: Record<string, Ticker>; favorites: string[]; open: (market: Market) => void; watchlist?: boolean;
 }) {
   const { colors } = useTheme();
   const [query, setQuery] = useState("");
@@ -74,7 +82,7 @@ export function MarketList({ quotes, favorites, open, watchlist = false }: {
 function MarketRow({ market, quote, open }: { market: Market; quote?: Ticker; open: (market: Market) => void }) {
   const { colors } = useTheme();
   const { data } = useApi<Candle[]>(`/markets/${market.symbol}/candles/1h`);
-  const price = quote?.last_price ?? data?.[0]?.close;
+  const price = quote?.last_price ?? market.markPrice ?? data?.[0]?.close;
   return (
     <Pressable accessibilityRole="button" onPress={() => open(market)}
       style={{ flexDirection: "row", gap: 10, alignItems: "center", paddingVertical: 10, borderBottomWidth: 1, borderColor: colors.ln }}>
@@ -88,8 +96,8 @@ function MarketRow({ market, quote, open }: { market: Market; quote?: Ticker; op
   );
 }
 
-export function MarketDetail({ market, token, quote, favorite, toggleFavorite, back, trade }: {
-  market: Market; token: string; quote?: Ticker; favorite: boolean; toggleFavorite: () => void;
+export function MarketDetail({ market, token, quote, liveDepth, favorite, toggleFavorite, back, trade }: {
+  market: Market; token: string; quote?: Ticker; liveDepth?: Depth; favorite: boolean; toggleFavorite: () => void;
   back: () => void; trade: (side: "LONG" | "SHORT") => void;
 }) {
   const { colors } = useTheme();
@@ -105,7 +113,8 @@ export function MarketDetail({ market, token, quote, favorite, toggleFavorite, b
   const candles = useApi<Candle[]>(`${base}/candles/${interval}`, undefined, revision);
   const depth = useApi<Depth>(`${base}/depth`, undefined, revision);
   const position = useApi<Position | null>(`/positions/open/${market.symbol}`, token, revision);
-  const price = quote?.last_price ?? candles.data?.[0]?.close;
+  const orderBook = liveDepth ?? depth.data;
+  const price = quote?.last_price ?? candles.data?.[0]?.close ?? market.markPrice ?? undefined;
   return (
     <Screen bottom={20} footer={<Row gap={10} style={{ padding: 16, borderTopWidth: 1, borderColor: colors.ln }}>
       <Button kind="buy" style={{ flex: 1 }} onPress={() => trade("LONG")}>Buy · Long</Button>
@@ -125,15 +134,15 @@ export function MarketDetail({ market, token, quote, favorite, toggleFavorite, b
       {candles.error ? <T color={colors.dn}>{candles.error}</T> : <PriceChart candles={[...(candles.data ?? [])].reverse()} variant={style} {...{ alternate, average, volume }} />}
       <Segments items={["Order book", "Position"]} value={tab} onChange={setTab} />
       {tab === "Order book" ? (
-        depth.data ? <Row gap={22}>
+        orderBook ? <Row gap={22}>
           {(["bids", "asks"] as const).map((side) => (
             <Col key={side} gap={8} style={{ flex: 1 }}>
               <T weight={600}>{side === "bids" ? "Bids" : "Asks"}</T>
-              {depth.data![side].slice(0, 8).map((level) => <Row key={level.price} style={{ justifyContent: "space-between" }}>
+              {orderBook[side].slice(0, 8).map((level) => <Row key={level.price} style={{ justifyContent: "space-between" }}>
                 <T family="mono" size={11} color={side === "bids" ? colors.up : colors.dn}>{money(level.price)}</T>
                 <T family="mono" size={11}>{level.quantity}</T>
               </Row>)}
-              {!depth.data![side].length && <T size={12} color={colors.mu}>No levels</T>}
+              {!orderBook[side].length && <T size={12} color={colors.mu}>No levels</T>}
             </Col>
           ))}
         </Row> : <T>{depth.error || "Loading order book…"}</T>

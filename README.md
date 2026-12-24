@@ -43,6 +43,28 @@ the price feed and WebSocket relay. The default markets are BTCUSDT, SOLUSDC,
 and ETHUSDT. The price feed subscribes to the Binance USDⓈ-M market endpoint.
 [Binance WebSocket documentation](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Connect)
 
+## Demo market maker
+
+The demo service registers BTCUSDT, ETHUSDT, SOLUSDC, BNBUSDT, XRPUSDT, and ADAUSDT.
+It refreshes two-sided liquidity and attempts a one-contract simulated trade per market every eight
+seconds. Trades between the demo accounts only execute when the maker’s quote is first in the book.
+Both accounts use test balances, and existing user orders retain price-time priority. The service
+withdraws its quotes when an observed mark is stale or it receives a graceful shutdown signal.
+
+Run this service only on a demo instance. Set `ENABLE_SIMULATED_TRANSFERS=true` on the API,
+matching engine, and market maker. Configure `MARKETS=BTCUSDT,ETHUSDT,SOLUSDC,BNBUSDT,XRPUSDT,ADAUSDT`
+on the price feed and WebSocket relay. Create and fund two dedicated demo accounts using the
+existing signup and simulated onramp endpoints. Set `DEMO_MAKER_USER_ID` and `DEMO_TAKER_USER_ID`
+to those distinct numeric user IDs and point `REDIS_URL` at the same Redis as the engine.
+
+```sh
+cargo run --release -p matching-engine --bin demo-market-maker
+```
+
+`GET /markets` reads the registered catalog from the engine. Prices use integer cents, and
+`mark_price` is null when the mark is unavailable or stale. The top-level `simulated` field
+identifies the demo instance.
+
 ## Nova clients
 
 The [Next.js website and terminal](apps/frontend) and [Expo mobile app](apps/mobile)
@@ -125,6 +147,7 @@ Use these exact, case-sensitive market identifiers.
 | GET | `/health` | HTTP 200 with empty body; process health, not a full dependency readiness check |
 | POST | `/signup` | Signup body above; user object and token |
 | POST | `/login` | Login body above; user object and token |
+| GET | `/markets` | `{markets: [{symbol, mark_price, max_leverage}], simulated}` |
 | GET | `/markets/{market}/depth` | `{symbol, bids: [{price, quantity}], asks: [{price, quantity}], timestamps}` |
 | GET | `/markets/{market}/candles/{interval}` | Latest 500 candle rows, newest first; intervals: `1s`, `1m`, `5m`, `15m`, `1h`, `4h`, `1d` |
 

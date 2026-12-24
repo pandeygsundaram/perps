@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useCallback, useEffect, useRef } from "react";
+import { apiRequest } from "../../src/api";
+import { apiUrl } from "../../src/config";
 import type { Position } from "../../src/types/trading";
 import { useAuth } from "../../src/hooks/useAuth";
 import { useMarketData } from "../../src/hooks/useMarketData";
@@ -15,9 +17,22 @@ import { OnrampModal } from "../../src/components/dashboard/OnrampModal";
 
 export default function Dashboard() {
   const [selectedMarket, setSelectedMarket] = useState("SOLUSDC");
+  const [markets, setMarkets] = useState<{ symbol: string; mark_price: number | null }[]>([]);
+  const [simulated, setSimulated] = useState(false);
+  const [catalogError, setCatalogError] = useState("");
   useEffect(() => {
-    const market = new URLSearchParams(window.location.search).get("market");
-    if (market && /^[A-Z0-9]+$/.test(market)) setSelectedMarket(market);
+    let active = true;
+    apiRequest<{ markets: typeof markets; simulated: boolean }>(apiUrl("/markets")).then((catalog) => {
+      if (!active) return;
+      setMarkets(catalog.markets);
+      setSimulated(catalog.simulated);
+      const preferred = new URLSearchParams(window.location.search).get("market") ?? "SOLUSDC";
+      const initial = catalog.markets.find(({ symbol }) => symbol === preferred) ?? catalog.markets[0];
+      if (initial) setSelectedMarket(initial.symbol);
+    }).catch(() => {
+      if (active) setCatalogError("Market list unavailable. Reload to retry.");
+    });
+    return () => { active = false; };
   }, []);
   const [showOnrampModal, setShowOnrampModal] = useState(false);
 
@@ -40,9 +55,9 @@ export default function Dashboard() {
   // WebSocket handlers — stable references via useCallback so the WS hook
   // doesn't reconnect on every render
   const handleDepth = useCallback(
-    (rawBids: unknown, rawAsks: unknown) => market.applyIncrementalDepth(rawBids, rawAsks),
+    (rawBids: unknown, rawAsks: unknown) => market.applyDepth(rawBids, rawAsks),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [market.applyIncrementalDepth],
+    [market.applyDepth],
   );
   const handleTrade = useCallback(
     (price: number, qty: number) => {
@@ -127,13 +142,11 @@ export default function Dashboard() {
   return (
     <div className="min-h-screen bg-[#0b0e11] text-[#f5f6f7] flex flex-col font-sans select-none overflow-x-hidden">
       <Header
+        markets={markets.map(({ symbol }) => symbol)}
+        simulated={simulated}
         selectedMarket={selectedMarket}
         onMarketChange={setSelectedMarket}
-        markPrice={market.markPrice}
-        priceChange24h={3.8}
-        priceHigh24h={market.priceHigh24h}
-        priceLow24h={market.priceLow24h}
-        volume24h={market.volume24h}
+        markPrice={market.markPrice || (markets.find(({ symbol }) => symbol === selectedMarket)?.mark_price ?? 0) / 100}
         balance={trading.balance}
         wsStatus={wsStatus}
         userEmail={userEmail}
@@ -141,10 +154,12 @@ export default function Dashboard() {
         onSignout={signout}
       />
 
+      {catalogError && <p role="alert" className="px-6 py-2">{catalogError}</p>}
       <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
         {/* Left: Chart + Positions/Orders panel */}
         <div className="flex-1 flex flex-col border-b lg:border-b-0 lg:border-r border-border min-h-0">
           <CandleChart
+            key={selectedMarket}
             market={selectedMarket}
             lastTradedPrice={market.lastTradedPrice}
             lastTrade={market.lastTrade}

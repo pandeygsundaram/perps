@@ -79,6 +79,7 @@ pub fn router(app: App) -> Router {
         .route("/signup", post(signup))
         .route("/login", post(login))
         .route("/markets/{market}/candles/{interval}", get(candles))
+        .route("/markets", get(markets))
         .route("/markets/{market}/depth", get(depth))
         .merge(protected)
         .layer(middleware::from_fn(log_request))
@@ -442,6 +443,12 @@ async fn ledger(State(app): State<App>, Extension(user): Extension<Claims>) -> A
             .await
             .map_err(internal)?,
     )
+}
+
+async fn markets(State(app): State<App>) -> ApiResult {
+    let simulated = app.simulate_transfers;
+    let Json(markets) = engine_request(app, 0, None, Command::GetMarkets).await?;
+    response(json!({"markets": markets, "simulated": simulated}))
 }
 
 async fn depth(State(app): State<App>, Path(market): Path<String>) -> ApiResult {

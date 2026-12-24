@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, BackHandler, Image, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useFonts } from "expo-font";
@@ -7,8 +7,8 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
 import { Funding, Orders, Positions, Transactions } from "./src/Account";
 import { Button, Card, Col, Row, Screen, T } from "./src/components";
-import { Balance, Candle, label, Market, markets, money, Receipt, Transaction } from "./src/exchange";
-import { MarketDetail, MarketList, useTickers } from "./src/Markets";
+import { Balance, Candle, formatMarket, label, Market, MarketCatalog, money, Receipt, Transaction } from "./src/exchange";
+import { MarketDetail, MarketList, useMarketStream } from "./src/Markets";
 import { Onboarding } from "./src/Onboarding";
 import { OrderTicket } from "./src/OrderTicket";
 import { PriceChart } from "./src/PriceChart";
@@ -134,8 +134,21 @@ export default function App() {
   );
 }
 
-function Exchange({ token, newAccount, onSignOut, onReplay }: {
-  token: string; newAccount: boolean; onSignOut: () => void; onReplay: () => void;
+function Exchange(props: Omit<React.ComponentProps<typeof TradingExchange>, "markets" | "simulated">) {
+  const { colors } = useTheme();
+  const [revision, setRevision] = useState(0);
+  const { data, error } = useApi<MarketCatalog>("/markets", undefined, revision);
+  const markets = useMemo(() => data?.markets.map(formatMarket) ?? [], [data]);
+  if (markets.length && data) return <TradingExchange {...props} markets={markets} simulated={data.simulated} />;
+  return <Screen>
+    <T color={colors.mu}>{error || (data ? "No markets available." : "Loading markets…")}</T>
+    {(error || data) && <Button onPress={() => setRevision((value) => value + 1)}>Retry</Button>}
+    <Button kind="ghost" onPress={props.onSignOut}>Sign out</Button>
+  </Screen>;
+}
+
+function TradingExchange({ token, newAccount, onSignOut, onReplay, markets, simulated }: {
+  token: string; newAccount: boolean; markets: Market[]; simulated: boolean; onSignOut: () => void; onReplay: () => void;
 }) {
   const { colors, mode, toggle } = useTheme();
   const [route, setRoute] = useState<Route>(newAccount ? "Funding" : "Home");
@@ -150,7 +163,8 @@ function Exchange({ token, newAccount, onSignOut, onReplay }: {
   const [ordersTab, setOrdersTab] = useState("Open");
   const [selectedOrder, setSelectedOrder] = useState<string>();
   const balance = useApi<Balance>("/balance/equity", token, revision);
-  const quotes = useTickers();
+  const { quotes, depth } = useMarketStream(markets, route === "Detail" ? market.symbol : undefined);
+  const homeMarket = markets.find(({ symbol }) => symbol === "BTCUSDT") ?? markets[0];
   useEffect(() => {
     let mounted = true;
     AsyncStorage.getItem("nova.favorites").then((value) => {
@@ -160,7 +174,7 @@ function Exchange({ token, newAccount, onSignOut, onReplay }: {
       }
     }).catch(() => {});
     return () => { mounted = false; };
-  }, []);
+  }, [markets]);
   const refresh = () => setRevision((value) => value + 1);
   function open(next: Market, from: Tab) {
     setMarket(next);
@@ -212,9 +226,9 @@ function Exchange({ token, newAccount, onSignOut, onReplay }: {
   );
   if (route === "Funding") return <Funding token={token} setup={setup} close={closeFunding} onChange={refresh} />;
   if (route === "Transactions") return <Transactions token={token} revision={revision} back={() => setRoute("Wallet")} />;
-  if (route === "Orders") return <Orders token={token} revision={revision} footer={footer} onChange={refresh} initialOrder={selectedOrder} initialTab={ordersTab} clearOrder={() => setSelectedOrder(undefined)} />;
+  if (route === "Orders") return <Orders markets={markets} token={token} revision={revision} footer={footer} onChange={refresh} initialOrder={selectedOrder} initialTab={ordersTab} clearOrder={() => setSelectedOrder(undefined)} />;
   if (route === "Detail") return (
-    <MarketDetail key={market.symbol} token={token} market={market} quote={quotes[market.symbol]} favorite={favorites.includes(market.symbol)}
+    <MarketDetail key={market.symbol} token={token} market={market} quote={quotes[market.symbol]} liveDepth={depth} favorite={favorites.includes(market.symbol)}
       back={() => setRoute(returnTab)} trade={(value) => trade(value, "Detail")} toggleFavorite={() => {
         const next = favorites.includes(market.symbol) ? favorites.filter((symbol) => symbol !== market.symbol) : [...favorites, market.symbol];
         setFavorites(next);
@@ -242,23 +256,24 @@ function Exchange({ token, newAccount, onSignOut, onReplay }: {
     </View>
   );
   if (route === "Wallet" || route === "Home") return (
-    <Overview key={route} wallet={route === "Wallet"} {...{ token, revision, quotes, favorites, footer }}
+    <Overview homeAsset={homeMarket.pair.split("/")[0]} key={route} wallet={route === "Wallet"} {...{ token, revision, quotes, favorites, footer, markets, simulated }}
       balance={balance.data} balanceError={balance.error}
       open={(next) => open(next, route)} browse={() => setRoute("Markets")} funding={() => setRoute("Funding")}
       transactions={() => setRoute("Transactions")} settings={() => setRoute("Settings")} refresh={refresh}
-      trade={(value) => { setMarket(markets[0]); trade(value, "Home"); }} />
+      trade={(value) => { setMarket(homeMarket); trade(value, "Home"); }} />
   );
   return (
     <Screen footer={footer} bottom={20}>
       <T family="heading" size={32}>{route === "Trade" ? "Trade" : "Markets"}</T>
-      <MarketList quotes={quotes} favorites={favorites} open={(next) => open(next, route === "Trade" ? "Trade" : "Markets")} />
+      {simulated && <T color={colors.mu}>Simulated trading</T>}
+      <MarketList markets={markets} quotes={quotes} favorites={favorites} open={(next) => open(next, route === "Trade" ? "Trade" : "Markets")} />
     </Screen>
   );
 }
 
-function Overview({ wallet, token, balance, balanceError, revision, quotes, favorites, footer, open, browse, funding, transactions, settings, refresh, trade }: {
-  wallet: boolean; token: string; balance?: Balance; balanceError?: string; revision: number;
-  quotes: ReturnType<typeof useTickers>; favorites: string[]; footer: React.ReactNode;
+function Overview({ homeAsset, wallet, token, balance, balanceError, revision, quotes, favorites, footer, markets, simulated, open, browse, funding, transactions, settings, refresh, trade }: {
+  homeAsset: string; markets: Market[]; simulated: boolean; wallet: boolean; token: string; balance?: Balance; balanceError?: string; revision: number;
+  quotes: ReturnType<typeof useMarketStream>["quotes"]; favorites: string[]; footer: React.ReactNode;
   open: (market: Market) => void; browse: () => void; funding: () => void; transactions: () => void;
   settings: () => void; refresh: () => void; trade: (side: "LONG" | "SHORT") => void;
 }) {
@@ -269,6 +284,7 @@ function Overview({ wallet, token, balance, balanceError, revision, quotes, favo
   }));
   return (
     <Screen footer={footer} bottom={20}>
+      {simulated && <T color={colors.mu}>Simulated trading</T>}
       <Row style={{ alignItems: "center", justifyContent: "space-between" }}>
         <T family="heading" size={31}>{wallet ? "Wallet" : "Portfolio"}</T>
         <Button kind="ghost" style={{ paddingHorizontal: 14 }} onPress={wallet ? transactions : settings}>{wallet ? "History" : "Settings"}</Button>
@@ -285,8 +301,8 @@ function Overview({ wallet, token, balance, balanceError, revision, quotes, favo
       </Card>
       <Row gap={8}>
         {!wallet && <>
-          <Button kind="ghost" style={{ flex: 1 }} onPress={() => trade("LONG")}>Buy BTC</Button>
-          <Button kind="ghost" style={{ flex: 1 }} onPress={() => trade("SHORT")}>Sell BTC</Button>
+          <Button kind="ghost" style={{ flex: 1 }} onPress={() => trade("LONG")}>Buy {homeAsset}</Button>
+          <Button kind="ghost" style={{ flex: 1 }} onPress={() => trade("SHORT")}>Sell {homeAsset}</Button>
         </>}
         <Button style={{ flex: 1 }} onPress={funding}>{wallet ? "Transfer test balance" : "Deposit"}</Button>
       </Row>
@@ -294,7 +310,7 @@ function Overview({ wallet, token, balance, balanceError, revision, quotes, favo
         <T size={19} weight={600}>{wallet ? "Positions" : "Watchlist"}</T>
         <Button kind="ghost" style={{ paddingHorizontal: 12 }} onPress={wallet ? refresh : browse}>{wallet ? "Refresh" : "See all"}</Button>
       </Row>
-      {wallet ? <Positions token={token} revision={revision} open={open} /> : <MarketList watchlist {...{ quotes, favorites, open }} />}
+      {wallet ? <Positions markets={markets} token={token} revision={revision} open={open} /> : <MarketList watchlist {...{ markets, quotes, favorites, open }} />}
     </Screen>
   );
 }

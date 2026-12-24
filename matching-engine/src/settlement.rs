@@ -70,6 +70,10 @@ pub async fn run(
                 Command::MarkPrice { market, .. } if request.user_id == 0 => Some(market.clone()),
                 _ => None,
             };
+            let demo_market = match &request.command {
+                Command::DemoMarketTick { market, .. } => Some(market.clone()),
+                _ => None,
+            };
             let mut emitted = Vec::new();
             let result = if read_only(&request.command) {
                 state
@@ -122,6 +126,9 @@ pub async fn run(
                     data,
                 };
                 events.push(serde_json::to_string(&event).map_err(recovery::corrupt)?);
+            }
+            if let (Some(market), Err(error)) = (demo_market, &result) {
+                eprintln!("demo market tick rejected market={market} error={error}");
             }
             if let Some(market) = mark_market {
                 match result {
