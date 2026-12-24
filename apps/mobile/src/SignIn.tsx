@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import { TextInput } from "react-native";
-import { Button, Col, Screen, T, fonts } from "./components";
+import { Pressable, TextInput } from "react-native";
+import { ChevronLeft } from "lucide-react-native";
+import { Button, Col, Row, Screen, T, fonts } from "./components";
 import { request } from "./api";
 import { useTheme } from "./theme";
 
@@ -49,14 +50,16 @@ export function SignIn(p: { register: boolean; signedIn: (token: string) => void
     fontSize: 16,
   };
   return (
-    <Screen gap={28} bottom={32}>
-      <Button kind="ghost" onPress={p.back}>‹ {p.register ? "Create account" : "Log in"}</Button>
+    <Screen gap={19} padding={18} top={13} bottom={28}>
+      <Pressable accessibilityRole="button" onPress={p.back} accessibilityLabel="Back" hitSlop={8}>
+        <Row gap={6}><ChevronLeft size={17} color={c.tx} /><T weight={600} size={14}>{p.register ? "Create account" : "Log in"}</T></Row>
+      </Pressable>
       <Col gap={10}>
         <T
           family="heading"
-          size={36}
+          size={29}
           weight={500}
-          style={{ lineHeight: 37.8, letterSpacing: -1.08 }}
+          style={{ lineHeight: 34, letterSpacing: -0.6 }}
         >
           {p.register ? "Start in minutes" : "Welcome back"}
         </T>
@@ -86,18 +89,16 @@ export function SignIn(p: { register: boolean; signedIn: (token: string) => void
           <T size={13} color={c.mu}>
             Password
           </T>
-          <TextInput
-            accessibilityLabel="Password"
-            value={password}
-            onChangeText={setPassword}
-            secureTextEntry={!showPassword}
-            autoComplete={p.register ? "new-password" : "current-password"}
-            placeholder="Enter your password"
-            placeholderTextColor={c.mu}
-            style={inputStyle}
-            onSubmitEditing={enter}
-          />
-          <Button kind="ghost" onPress={() => setShowPassword(!showPassword)}>{showPassword ? "Hide password" : "Show password"}</Button>
+          <Row style={{ borderRadius: 14, backgroundColor: c.sf, borderWidth: 1, borderColor: c.ln }}>
+            <TextInput accessibilityLabel="Password" value={password} onChangeText={setPassword}
+              secureTextEntry={!showPassword} autoComplete={p.register ? "new-password" : "current-password"}
+              placeholder="Enter your password" placeholderTextColor={c.mu}
+              style={[inputStyle, { flex: 1, borderWidth: 0 }]} onSubmitEditing={enter} />
+            <Pressable accessibilityRole="button" accessibilityLabel={showPassword ? "Hide password" : "Show password"}
+              onPress={() => setShowPassword(!showPassword)} style={{ padding: 12 }}>
+              <T color={c.pr} size={11}>{showPassword ? "Hide" : "Show"}</T>
+            </Pressable>
+          </Row>
         </Col>
         {!!error && (
           <T size={12} color={c.dn}>

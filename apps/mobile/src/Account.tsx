@@ -1,5 +1,7 @@
 import React, { useRef, useState } from "react";
 import { Pressable, TextInput, View } from "react-native";
+import { Check } from "lucide-react-native";
+import { CoinIcon } from "./CoinIcon";
 import { mutationKey, request } from "./api";
 import { Button, Card, Col, Row, Screen, Segments, T } from "./components";
 import { date, Fill, label, Market, money, Order, Position, Transaction, Trigger } from "./exchange";
@@ -45,8 +47,13 @@ export function Funding({ token, onChange, close, setup = false }: {
   }
   return (
     <Screen bottom={24}>
-      <T family="heading" size={34}>{setup ? "You are all set" : "Fund your account"}</T>
-      <T color={colors.mu}>Test balance transfers use simulated quote units.</T>
+      <Col gap={8} style={{ alignItems: setup ? "center" : "flex-start", paddingVertical: setup ? 14 : 0 }}>
+        {setup && <Row style={{ width: 62, height: 62, borderRadius: 31, justifyContent: "center", backgroundColor: colors.buy }}>
+          <Check color={colors.buyt} size={30} />
+        </Row>}
+        <T family="heading" size={29}>{setup ? "You are all set" : "Fund your account"}</T>
+        <T size={12} color={colors.mu}>Add or withdraw simulated quote balance.</T>
+      </Col>
       <Segments items={["Deposit", "Withdraw"]} value={action} onChange={setAction} />
       <Card>
         <T size={12} color={colors.mu}>AMOUNT</T>
@@ -73,9 +80,14 @@ function PositionRow({ market, token, revision, open }: {
   return (
     <Card>
       <Pressable accessibilityRole="button" accessibilityLabel={`Open ${market.pair}`} onPress={() => open(market)}>
-        <T weight={600}>{market.pair}</T>
-        <T>{result.error || (result.data === undefined ? "Loading position…" : result.data === null ? "No open position" :
-          `${result.data.qty > 0 ? "Long" : "Short"} · ${Math.abs(result.data.qty)} contracts · Entry ${money(result.data.entry_price)}`)}</T>
+        <Row gap={10}>
+          <CoinIcon asset={market.pair.split("/")[0]} />
+          <Col gap={2} style={{ flex: 1 }}>
+            <T size={13} weight={600}>{market.name} · {market.pair}</T>
+            <T size={11}>{result.error || (result.data === undefined ? "Loading position…" : result.data === null ? "No open position" :
+              `${result.data.qty > 0 ? "Long" : "Short"} · ${Math.abs(result.data.qty)} contracts · Entry ${money(result.data.entry_price)}`)}</T>
+          </Col>
+        </Row>
       </Pressable>
     </Card>
   );

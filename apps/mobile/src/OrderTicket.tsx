@@ -1,5 +1,7 @@
 import React, { useRef, useState } from "react";
-import { TextInput } from "react-native";
+import { Pressable, TextInput } from "react-native";
+import { ChevronLeft } from "lucide-react-native";
+import { CoinIcon } from "./CoinIcon";
 import { mutationKey, request } from "./api";
 import { Button, Card, Col, Row, Screen, Segments, T } from "./components";
 import { Balance, Candle, Market, money, Receipt } from "./exchange";
@@ -73,9 +75,12 @@ export function OrderTicket({ market, token, balance, initialSide, back, complet
 
   const inputStyle = { color: colors.tx, paddingVertical: 8, fontSize: 22 };
   return (
-    <Screen bottom={20}>
-      <Button kind="ghost" disabled={busy} onPress={back}>‹ {market.pair}</Button>
-      <T family="heading" size={30}>{buy ? "Buy" : "Sell"} {market.pair.split("/")[0]}</T>
+    <Screen padding={16} top={12} gap={11} bottom={18}>
+      <Row gap={8}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" disabled={busy} onPress={back} hitSlop={8}><ChevronLeft size={19} color={colors.tx} /></Pressable>
+        <T family="heading" size={19} style={{ flex: 1 }}>{buy ? "Buy" : "Sell"} {market.pair.split("/")[0]}</T>
+        <CoinIcon asset={market.pair.split("/")[0]} size={23} /><T family="mono" size={10} color={colors.mu}>{market.pair}</T>
+      </Row>
       {review ? (
         <Card>
           <T weight={600}>{type} · {type === "Stop" ? (buy ? "Protect short" : "Protect long") : (buy ? "Long" : "Short")}</T>
@@ -111,7 +116,7 @@ export function OrderTicket({ market, token, balance, initialSide, back, complet
               ))}
             </Row>
           ) : null}
-          <Card><PriceChart candles={[...(candles.data ?? [])].reverse()} height={66} /></Card>
+          <Card><PriceChart candles={[...(candles.data ?? [])].reverse()} height={66} compact accent={colors.up} /></Card>
           {type === "Stop" && <T color={colors.mu}>Schedules a stop loss for an existing {buy ? "short" : "long"} position.</T>}
           {type !== "Stop" && referencePrice !== undefined && <T>Estimated notional · {money(referencePrice * qty)}</T>}
         </>

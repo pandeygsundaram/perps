@@ -4,9 +4,10 @@ import { StatusBar } from "expo-status-bar";
 import { useFonts } from "expo-font";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
-import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
+import Svg, { Circle, Defs, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
+import { ArrowDownToLine, ArrowLeftRight, ChartNoAxesColumn, House, Minus, Plus, ReceiptText, Settings, WalletCards } from "lucide-react-native";
 import { Funding, Orders, Positions, Transactions } from "./src/Account";
-import { Button, Card, Col, Row, Screen, T } from "./src/components";
+import { Button, Col, Row, Screen, T } from "./src/components";
 import { Balance, Candle, formatMarket, label, Market, MarketCatalog, money, Receipt, Transaction } from "./src/exchange";
 import { MarketDetail, MarketList, useMarketStream } from "./src/Markets";
 import { Onboarding } from "./src/Onboarding";
@@ -18,8 +19,8 @@ import { useApi } from "./src/useApi";
 
 const coin = require("./assets/nova-coin.jpg");
 const tabs = [
-  { name: "Home", icon: "⌂" }, { name: "Markets", icon: "▥" },
-  { name: "Trade", icon: "⇄" }, { name: "Orders", icon: "▤" }, { name: "Wallet", icon: "▱" },
+  { name: "Home", icon: House }, { name: "Markets", icon: ChartNoAxesColumn },
+  { name: "Trade", icon: ArrowLeftRight }, { name: "Orders", icon: ReceiptText }, { name: "Wallet", icon: WalletCards },
 ] as const;
 type Tab = typeof tabs[number]["name"];
 type Route = Tab | "Detail" | "Ticket" | "Placed" | "Funding" | "Transactions" | "Settings";
@@ -163,7 +164,7 @@ function TradingExchange({ token, newAccount, onSignOut, onReplay, markets, simu
   const [ordersTab, setOrdersTab] = useState("Open");
   const [selectedOrder, setSelectedOrder] = useState<string>();
   const balance = useApi<Balance>("/balance/equity", token, revision);
-  const { quotes, depth } = useMarketStream(markets, route === "Detail" ? market.symbol : undefined);
+  const { quotes, depth, trades } = useMarketStream(markets, route === "Detail" ? market.symbol : undefined);
   const homeMarket = markets.find(({ symbol }) => symbol === "BTCUSDT") ?? markets[0];
   useEffect(() => {
     let mounted = true;
@@ -205,10 +206,10 @@ function TradingExchange({ token, newAccount, onSignOut, onReplay, markets, simu
   }, [route, returnTab, ticketFrom, setup, selectedOrder]);
   const footer = (
     <Row style={{ paddingVertical: 8, borderTopWidth: 1, borderColor: colors.ln, backgroundColor: colors.bg }}>
-      {tabs.map(({ name, icon }) => (
+      {tabs.map(({ name, icon: Icon }) => (
         <Pressable key={name} accessibilityRole="tab" accessibilityState={{ selected: route === name }}
           onPress={() => { setSelectedOrder(undefined); setOrdersTab("Open"); setRoute(name); }} style={{ flex: 1, alignItems: "center", minHeight: 44 }}>
-          <T size={23} color={route === name ? colors.pr : colors.mu}>{icon}</T>
+          <Icon size={20} color={route === name ? colors.pr : colors.mu} />
           <T size={10} color={route === name ? colors.pr : colors.mu}>{name}</T>
         </Pressable>
       ))}
@@ -228,7 +229,7 @@ function TradingExchange({ token, newAccount, onSignOut, onReplay, markets, simu
   if (route === "Transactions") return <Transactions token={token} revision={revision} back={() => setRoute("Wallet")} />;
   if (route === "Orders") return <Orders markets={markets} token={token} revision={revision} footer={footer} onChange={refresh} initialOrder={selectedOrder} initialTab={ordersTab} clearOrder={() => setSelectedOrder(undefined)} />;
   if (route === "Detail") return (
-    <MarketDetail key={market.symbol} token={token} market={market} quote={quotes[market.symbol]} liveDepth={depth} favorite={favorites.includes(market.symbol)}
+    <MarketDetail key={market.symbol} token={token} market={market} quote={quotes[market.symbol]} liveDepth={depth} trades={trades} favorite={favorites.includes(market.symbol)}
       back={() => setRoute(returnTab)} trade={(value) => trade(value, "Detail")} toggleFavorite={() => {
         const next = favorites.includes(market.symbol) ? favorites.filter((symbol) => symbol !== market.symbol) : [...favorites, market.symbol];
         setFavorites(next);
@@ -241,17 +242,26 @@ function TradingExchange({ token, newAccount, onSignOut, onReplay, markets, simu
   );
   if (route === "Placed" && receipt) return (
     <View style={{ flex: 1, backgroundColor: "#bd4615", padding: 24, justifyContent: "space-between" }}>
+      <Svg style={StyleSheet.absoluteFill} width="100%" height="100%">
+        <Defs><LinearGradient id="receipt" x1="0%" y1="0%" x2="0%" y2="100%">
+          <Stop offset="0%" stopColor="#ff9562" /><Stop offset="63%" stopColor="#ed642c" /><Stop offset="100%" stopColor="#9c3c1b" />
+        </LinearGradient></Defs>
+        <Rect width="100%" height="100%" fill="url(#receipt)" />
+      </Svg>
       <Col gap={20} style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
         <Coin />
         <T size={36} family="heading" color="#fff3e8">{receipt.status === "Stop scheduled" ? "Stop scheduled" : receipt.status === "Cancelled" ? "Order closed" : "Order placed"}</T>
-        <T size={22} color="#fff3e8">{market.pair} · {label(receipt.status)}</T>
-        <T color="#fff3e8">{receipt.filled_qty} contracts filled</T>
+        <Col gap={3} style={{ width: "100%", alignItems: "center", padding: 18, borderRadius: 22, backgroundColor: "#62240962" }}>
+          <T size={10} family="mono" color="#fff3e8">{label(receipt.status).toUpperCase()}</T>
+          <T size={26} family="heading" color="#fff3e8">{market.pair}</T>
+          <T color="#fff3e8">{receipt.filled_qty} contracts filled</T>
+        </Col>
       </Col>
       <Col gap={10}>
         <Button kind="ghost" onPress={() => { setSelectedOrder(receipt.status === "Stop scheduled" ? undefined : receipt.id); setOrdersTab(receipt.status === "Stop scheduled" ? "Stops" : "Open"); setRoute("Orders"); }}>
           <T color="#fff3e8">{receipt.status === "Stop scheduled" ? "View stops" : "View order"}</T>
         </Button>
-        <Button onPress={() => setRoute("Home")}>Back to home</Button>
+        <Button kind="ghost" style={{ backgroundColor: "#1a0c07" }} onPress={() => setRoute("Home")}><T color="#fff3e8">Back to home</T></Button>
       </Col>
     </View>
   );
@@ -263,7 +273,7 @@ function TradingExchange({ token, newAccount, onSignOut, onReplay, markets, simu
       trade={(value) => { setMarket(homeMarket); trade(value, "Home"); }} />
   );
   return (
-    <Screen footer={footer} bottom={20}>
+    <Screen footer={footer} padding={18} top={14} gap={12} bottom={20}>
       <T family="heading" size={32}>{route === "Trade" ? "Trade" : "Markets"}</T>
       {simulated && <T color={colors.mu}>Simulated trading</T>}
       <MarketList markets={markets} quotes={quotes} favorites={favorites} open={(next) => open(next, route === "Trade" ? "Trade" : "Markets")} />
@@ -283,32 +293,53 @@ function Overview({ homeAsset, wallet, token, balance, balanceError, revision, q
     time: id, open: balance_after, high: balance_after, low: balance_after, close: balance_after, volume: 0,
   }));
   return (
-    <Screen footer={footer} bottom={20}>
-      {simulated && <T color={colors.mu}>Simulated trading</T>}
-      <Row style={{ alignItems: "center", justifyContent: "space-between" }}>
-        <T family="heading" size={31}>{wallet ? "Wallet" : "Portfolio"}</T>
-        <Button kind="ghost" style={{ paddingHorizontal: 14 }} onPress={wallet ? transactions : settings}>{wallet ? "History" : "Settings"}</Button>
+    <Screen footer={footer} padding={18} top={14} gap={12} bottom={20}>
+      <Row style={{ justifyContent: "space-between" }}>
+        <Col>
+          {simulated && <T size={10} color={colors.mu}>Simulated trading</T>}
+          <T family="heading" size={wallet ? 30 : 23}>{wallet ? "Wallet" : "Portfolio"}</T>
+        </Col>
+        {wallet ? <Button kind="ghost" style={{ minHeight: 36, paddingHorizontal: 12 }} onPress={transactions}>History</Button> :
+          <Pressable accessibilityRole="button" accessibilityLabel="Settings" onPress={settings}
+            style={{ backgroundColor: colors.sf, borderRadius: 28, padding: 10 }}><Settings size={17} color={colors.mu} /></Pressable>}
       </Row>
-      <Col gap={6}>
-        <T size={11} family="mono" color={colors.mu}>TOTAL BALANCE · QUOTE UNITS</T>
-        <T family="heading" size={42}>{balance ? money(balance.available + balance.locked) : "—"}</T>
-        <T color={colors.mu}>{balanceError || (balance ? `${money(balance.available)} available · ${money(balance.locked)} locked` : "Loading balance…")}</T>
-      </Col>
-      <Card>
-        <T size={12} weight={600}>Balance history</T>
-        {ledger.error ? <T color={colors.mu}>{ledger.error}</T> :
-          chart.length >= 2 ? <PriceChart candles={chart} height={125} /> : <T color={colors.mu}>{ledger.data ? "Balance history appears after multiple transactions." : "Loading balance history…"}</T>}
-      </Card>
-      <Row gap={8}>
-        {!wallet && <>
-          <Button kind="ghost" style={{ flex: 1 }} onPress={() => trade("LONG")}>Buy {homeAsset}</Button>
-          <Button kind="ghost" style={{ flex: 1 }} onPress={() => trade("SHORT")}>Sell {homeAsset}</Button>
-        </>}
-        <Button style={{ flex: 1 }} onPress={funding}>{wallet ? "Transfer test balance" : "Deposit"}</Button>
+      <Row gap={15}>
+        {wallet && balance && balance.available + balance.locked > 0 && (
+          <Svg width={112} height={112} viewBox="0 0 112 112" accessibilityLabel="Available and locked test balance">
+            <Circle cx={56} cy={56} r={46} stroke={colors.sf2} strokeWidth={15} fill="none" />
+            <Circle cx={56} cy={56} r={46} stroke={colors.pr} strokeWidth={15} fill="none" rotation={-90}
+              originX={56} originY={56} strokeDasharray={`${2 * Math.PI * 46 * balance.available / (balance.available + balance.locked)} ${2 * Math.PI * 46}`} />
+          </Svg>
+        )}
+        <Col gap={3} style={{ flex: 1 }}>
+          <T size={10} family="mono" color={colors.mu}>TOTAL BALANCE</T>
+          <T family="heading" size={wallet ? 30 : 40}>{balance ? `$${money(balance.available + balance.locked)}` : "—"}</T>
+          <T size={11} color={colors.mu}>{balanceError || (balance ? `${money(balance.available)} available · ${money(balance.locked)} locked` : "Loading balance…")}</T>
+        </Col>
       </Row>
-      <Row style={{ alignItems: "center", justifyContent: "space-between" }}>
-        <T size={19} weight={600}>{wallet ? "Positions" : "Watchlist"}</T>
-        <Button kind="ghost" style={{ paddingHorizontal: 12 }} onPress={wallet ? refresh : browse}>{wallet ? "Refresh" : "See all"}</Button>
+      {ledger.error ? <T color={colors.mu}>{ledger.error}</T> : chart.length > 0 ?
+        <PriceChart compact candles={chart} height={wallet ? 115 : 134} accent={wallet ? colors.up : colors.pr} /> :
+        <T size={11} color={colors.mu}>{ledger.data ? "Balance history appears after your first transfer." : "Loading balance history…"}</T>}
+      {wallet ? <Button kind="ghost" onPress={funding}>Transfer test balance</Button> : (
+        <Row gap={9}>
+          {[
+            { label: `Buy ${homeAsset}`, Icon: Plus, action: () => trade("LONG") },
+            { label: `Sell ${homeAsset}`, Icon: Minus, action: () => trade("SHORT") },
+            { label: "Markets", Icon: ArrowLeftRight, action: browse },
+            { label: "Deposit", Icon: ArrowDownToLine, action: funding },
+          ].map(({ label, Icon, action }) => <Pressable key={label} accessibilityRole="button" onPress={action} style={{ flex: 1, gap: 4, alignItems: "center" }}>
+            <View style={{ width: "100%", alignItems: "center", paddingVertical: 10, borderRadius: 14, backgroundColor: colors.sf }}>
+              <Icon size={20} color={colors.pr} />
+            </View>
+            <T size={10}>{label}</T>
+          </Pressable>)}
+        </Row>
+      )}
+      <Row style={{ justifyContent: "space-between" }}>
+        <T size={16} weight={600}>{wallet ? "Positions" : "Watchlist"}</T>
+        <Pressable accessibilityRole="button" onPress={wallet ? refresh : browse} hitSlop={8}>
+          <T size={11} color={colors.pr}>{wallet ? "Refresh" : "See all ›"}</T>
+        </Pressable>
       </Row>
       {wallet ? <Positions markets={markets} token={token} revision={revision} open={open} /> : <MarketList watchlist {...{ markets, quotes, favorites, open }} />}
     </Screen>

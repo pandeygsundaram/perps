@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Modal, Pressable, TextInput, View } from "react-native";
+import { ChevronDown, ChevronLeft, Search, Star } from "lucide-react-native";
+import { CoinIcon } from "./CoinIcon";
 import { wsUrl } from "./api";
 import { Button, Card, Col, Row, Screen, Segments, T } from "./components";
 import { Candle, Depth, Market, money, Position } from "./exchange";
@@ -7,11 +9,14 @@ import { ChartStyle, PriceChart } from "./PriceChart";
 import { useTheme } from "./theme";
 import { useApi } from "./useApi";
 
+type Trade = { symbol: string; trade_id: number; price: number; quantity: number; taker_side: string };
 type Ticker = { symbol: string; last_price: number; high_24h: number; low_24h: number };
 export function useMarketStream(markets: Market[], detailSymbol?: string) {
   const [quotes, setQuotes] = useState<Record<string, Ticker>>({});
   const [depth, setDepth] = useState<(Depth & { symbol: string })>();
+  const [trades, setTrades] = useState<Trade[]>([]);
   useEffect(() => {
+    setTrades([]);
     if (!markets.length) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -20,15 +25,16 @@ export function useMarketStream(markets: Market[], detailSymbol?: string) {
       socket = new WebSocket(wsUrl);
       socket.onopen = () => {
         const params = markets.map(({ symbol }) => `ticker.${symbol}`);
-        if (detailSymbol) params.push(`depth.${detailSymbol}`);
+        if (detailSymbol) params.push(`depth.${detailSymbol}`, `trades.${detailSymbol}`);
         if (active) socket.send(JSON.stringify({ method: "SUBSCRIBE", params }));
       };
       socket.onmessage = ({ data }) => {
         if (!active || typeof data !== "string") return;
         try {
-          const { Ticker: ticker, Depth: snapshot } = JSON.parse(data) as {
-            Ticker?: Ticker; Depth?: Depth & { symbol: string };
+          const { Ticker: ticker, Depth: snapshot, Trade: trade } = JSON.parse(data) as {
+            Ticker?: Ticker; Depth?: Depth & { symbol: string }; Trade?: Trade;
           };
+          if (trade && trade.symbol === detailSymbol) setTrades((previous) => [trade, ...previous].slice(0, 12));
           if (snapshot && snapshot.symbol === detailSymbol) setDepth(snapshot);
           if (ticker && Number.isFinite(ticker.last_price) && ticker.last_price > 0) {
             setQuotes((previous) => ({ ...previous, [ticker.symbol]: ticker }));
@@ -51,7 +57,7 @@ export function useMarketStream(markets: Market[], detailSymbol?: string) {
       socket.close();
     };
   }, [markets, detailSymbol]);
-  return { quotes, depth: depth?.symbol === detailSymbol ? depth : undefined };
+  return { quotes, trades, depth: depth?.symbol === detailSymbol ? depth : undefined };
 }
 
 export function MarketList({ markets, quotes, favorites, open, watchlist = false }: {
@@ -68,11 +74,18 @@ export function MarketList({ markets, quotes, favorites, open, watchlist = false
     <Col gap={12}>
       {!watchlist && (
         <>
-          <TextInput accessibilityLabel="Search markets" placeholder="Search coins" placeholderTextColor={colors.mu}
-            value={query} onChangeText={setQuery} style={{ backgroundColor: colors.sf, borderRadius: 24, padding: 14, color: colors.tx }} />
+          <Row gap={8} style={{ backgroundColor: colors.sf, borderColor: colors.ln, borderWidth: 1, borderRadius: 24, paddingHorizontal: 12 }}>
+            <Search size={15} color={colors.mu} />
+            <TextInput accessibilityLabel="Search markets" placeholder="Search coins" placeholderTextColor={colors.mu}
+              value={query} onChangeText={setQuery} style={{ flex: 1, paddingVertical: 10, color: colors.tx }} />
+          </Row>
           <Segments items={["All", "Favorites"]} value={filter} onChange={setFilter} />
         </>
       )}
+      {!watchlist && <Row style={{ justifyContent: "space-between" }}>
+        <T size={9} family="mono" color={colors.mu}>NAME</T>
+        <T size={9} family="mono" color={colors.mu}>PRICE</T>
+      </Row>}
       {visible.map((market) => <MarketRow key={market.symbol} {...{ market, open }} quote={quotes[market.symbol]} />)}
       {!visible.length && <T color={colors.mu}>No matching markets.</T>}
     </Col>
@@ -83,25 +96,32 @@ function MarketRow({ market, quote, open }: { market: Market; quote?: Ticker; op
   const { colors } = useTheme();
   const { data } = useApi<Candle[]>(`/markets/${market.symbol}/candles/1h`);
   const price = quote?.last_price ?? market.markPrice ?? data?.[0]?.close;
+  const up = (data?.[0]?.close ?? 0) >= (data?.at(-1)?.open ?? 0);
   return (
     <Pressable accessibilityRole="button" onPress={() => open(market)}
-      style={{ flexDirection: "row", gap: 10, alignItems: "center", paddingVertical: 10, borderBottomWidth: 1, borderColor: colors.ln }}>
-      <View style={{ width: 35, height: 35, borderRadius: 18, backgroundColor: colors.sf2, alignItems: "center", justifyContent: "center" }}>
-        <T color={colors.pr} weight={600}>{market.name[0]}</T>
-      </View>
-      <Col gap={3} style={{ flex: 1 }}><T weight={600}>{market.name}</T><T size={11} color={colors.mu}>{market.pair}</T></Col>
-      {data && data.length > 1 && <View style={{ width: 60 }}><PriceChart candles={[...data].reverse()} height={32} /></View>}
-      <T family="mono" size={12}>{price === undefined ? "—" : money(price)}</T>
+      style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 52, borderBottomWidth: 1, borderColor: colors.ln }}>
+      <CoinIcon asset={market.pair.split("/")[0]} />
+      <Col gap={1} style={{ flex: 1 }}><T weight={600}>{market.name}</T><T size={10} family="mono" color={colors.mu}>{market.pair}</T></Col>
+      {data && data.length > 1 && <View style={{ width: 58 }}><PriceChart compact candles={[...data].reverse()} accent={up ? colors.up : colors.dn} height={26} /></View>}
+      <T family="mono" weight={600} size={12} style={{ minWidth: 72, textAlign: "right" }}>{price === undefined ? "—" : money(price)}</T>
     </Pressable>
   );
 }
 
-export function MarketDetail({ market, token, quote, liveDepth, favorite, toggleFavorite, back, trade }: {
-  market: Market; token: string; quote?: Ticker; liveDepth?: Depth; favorite: boolean; toggleFavorite: () => void;
+const chartRanges = {
+  "15m": { interval: "1m", duration: 15 * 60_000 },
+  "1h": { interval: "1m", duration: 60 * 60_000 },
+  "4h": { interval: "5m", duration: 4 * 60 * 60_000 },
+  "1d": { interval: "15m", duration: 24 * 60 * 60_000 },
+} as const;
+type ChartRange = keyof typeof chartRanges;
+
+export function MarketDetail({ market, token, quote, liveDepth, trades, favorite, toggleFavorite, back, trade }: {
+  market: Market; token: string; quote?: Ticker; liveDepth?: Depth; trades: Trade[]; favorite: boolean; toggleFavorite: () => void;
   back: () => void; trade: (side: "LONG" | "SHORT") => void;
 }) {
   const { colors } = useTheme();
-  const [interval, setInterval] = useState("4h");
+  const [interval, setInterval] = useState<ChartRange>("4h");
   const [style, setStyle] = useState<ChartStyle>("Line");
   const [settings, setSettings] = useState(false);
   const [alternate, setAlternate] = useState(false);
@@ -110,45 +130,75 @@ export function MarketDetail({ market, token, quote, liveDepth, favorite, toggle
   const [tab, setTab] = useState("Order book");
   const [revision, setRevision] = useState(0);
   const base = `/markets/${market.symbol}`;
-  const candles = useApi<Candle[]>(`${base}/candles/${interval}`, undefined, revision);
+  const range = chartRanges[interval];
+  const candles = useApi<Candle[]>(`${base}/candles/${range.interval}`, undefined, revision + (trades[0]?.trade_id ?? 0));
   const depth = useApi<Depth>(`${base}/depth`, undefined, revision);
   const position = useApi<Position | null>(`/positions/open/${market.symbol}`, token, revision);
+  const latest = candles.data?.[0];
+  const cutoff = Date.now() - range.duration;
+  const windowCandles = (candles.data ?? []).filter(({ time }) => !(Date.parse(time) < cutoff));
+  const opening = windowCandles.at(-1)?.open;
+  const change = opening && latest ? (latest.close - opening) / opening * 100 : null;
   const orderBook = liveDepth ?? depth.data;
   const price = quote?.last_price ?? candles.data?.[0]?.close ?? market.markPrice ?? undefined;
   return (
-    <Screen bottom={20} footer={<Row gap={10} style={{ padding: 16, borderTopWidth: 1, borderColor: colors.ln }}>
-      <Button kind="buy" style={{ flex: 1 }} onPress={() => trade("LONG")}>Buy · Long</Button>
-      <Button kind="sell" style={{ flex: 1 }} onPress={() => trade("SHORT")}>Sell · Short</Button>
+    <Screen padding={16} top={10} gap={10} bottom={12} footer={<Row gap={10} style={{ padding: 14, borderTopWidth: 1, borderColor: colors.ln }}>
+      <Button kind="buy" style={{ flex: 1 }} onPress={() => trade("LONG")}>Buy</Button>
+      <Button kind="sell" style={{ flex: 1, backgroundColor: alternate ? "#e75259" : colors.sell }} onPress={() => trade("SHORT")}>Sell</Button>
     </Row>}>
-      <Row gap={10} style={{ alignItems: "center" }}>
-        <Button kind="ghost" style={{ width: 48 }} onPress={back}>‹</Button>
-        <Col gap={3} style={{ flex: 1 }}><T weight={600} size={19}>{market.pair}</T><T size={11} color={colors.mu}>{market.name} · Perpetual</T></Col>
-        <Button kind="ghost" style={{ width: 54 }} onPress={toggleFavorite}>{favorite ? "★" : "☆"}</Button>
+      <Row gap={9}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={back} hitSlop={10}><ChevronLeft size={20} color={colors.tx} /></Pressable>
+        <CoinIcon asset={market.pair.split("/")[0]} size={30} />
+        <Col style={{ flex: 1 }}><T weight={600} size={16}>{market.pair}</T><T size={10} color={colors.mu}>{market.name} · Perpetual</T></Col>
+        <Pressable accessibilityRole="button" accessibilityLabel={favorite ? "Remove favorite" : "Add favorite"} onPress={toggleFavorite} hitSlop={10}>
+          <Star size={17} color={favorite ? colors.pr : colors.mu} fill={favorite ? colors.pr : "none"} />
+        </Pressable>
       </Row>
-      <Row style={{ justifyContent: "space-between", alignItems: "center" }}>
-        <T family="heading" size={32} color={colors.up}>{price === undefined ? "—" : money(price)}</T>
-        {quote && <Col gap={4}><T size={10} color={colors.mu}>24h high · {money(quote.high_24h)}</T><T size={10} color={colors.mu}>24h low · {money(quote.low_24h)}</T></Col>}
+      <Row style={{ justifyContent: "space-between" }}>
+        <Col>
+          <T family="heading" size={32} color={change !== null && change < 0 ? colors.dn : colors.up}>{price === undefined ? "—" : money(price)}</T>
+          {change !== null && <T size={10} family="mono" color={change < 0 ? colors.dn : colors.up}>{change >= 0 ? "+" : ""}{change.toFixed(2)}% · {interval}</T>}
+        </Col>
+        {latest && <Col style={{ alignItems: "flex-end" }}>
+          <T size={9} family="mono" color={colors.mu}>High {money(latest.high)}</T>
+          <T size={9} family="mono" color={colors.mu}>Low {money(latest.low)}</T>
+          <T size={9} family="mono" color={colors.mu}>Vol {latest.volume}</T>
+        </Col>}
       </Row>
-      <Segments items={["15m", "1h", "4h", "1d"]} value={interval} onChange={setInterval} variant="range" />
-      <Button kind="ghost" onPress={() => setSettings(true)}>{style} · Chart settings</Button>
-      {candles.error ? <T color={colors.dn}>{candles.error}</T> : <PriceChart candles={[...(candles.data ?? [])].reverse()} variant={style} {...{ alternate, average, volume }} />}
-      <Segments items={["Order book", "Position"]} value={tab} onChange={setTab} />
+      <Row style={{ justifyContent: "space-between" }} gap={8}>
+        <Segments items={["15m", "1h", "4h", "1d"]} value={interval} onChange={(value) => setInterval(value as ChartRange)} variant="range" />
+        <Pressable accessibilityRole="button" accessibilityLabel="Chart settings" onPress={() => setSettings(true)}>
+          <Row gap={4} style={{ paddingHorizontal: 8, paddingVertical: 5, borderRadius: 12, backgroundColor: colors.sf2 }}>
+            <T size={11}>{style}</T><ChevronDown size={11} color={colors.mu} />
+          </Row>
+        </Pressable>
+      </Row>
+      {candles.error ? <T color={colors.dn}>{candles.error}</T> : <PriceChart candles={[...windowCandles].reverse()} variant={style} {...{ alternate, average, volume }} />}
+      <Segments items={["Order book", "Trades", "Info"]} value={tab} onChange={setTab} variant="ticket" />
       {tab === "Order book" ? (
-        orderBook ? <Row gap={22}>
+        orderBook ? <Row gap={22} style={{ alignItems: "flex-start" }}>
           {(["bids", "asks"] as const).map((side) => (
-            <Col key={side} gap={8} style={{ flex: 1 }}>
-              <T weight={600}>{side === "bids" ? "Bids" : "Asks"}</T>
+            <Col key={side} gap={6} style={{ flex: 1 }}>
+              <T size={10} color={colors.mu}>{side === "bids" ? "BIDS" : "ASKS"}</T>
               {orderBook[side].slice(0, 8).map((level) => <Row key={level.price} style={{ justifyContent: "space-between" }}>
-                <T family="mono" size={11} color={side === "bids" ? colors.up : colors.dn}>{money(level.price)}</T>
+                <T family="mono" size={11} color={side === "bids" ? colors.up : alternate ? "#e75259" : colors.dn}>{money(level.price)}</T>
                 <T family="mono" size={11}>{level.quantity}</T>
               </Row>)}
               {!orderBook[side].length && <T size={12} color={colors.mu}>No levels</T>}
             </Col>
           ))}
         </Row> : <T>{depth.error || "Loading order book…"}</T>
-      ) : <T>{position.error || (position.data === undefined ? "Loading position…" : position.data === null ? "No open position." :
-        `${position.data.qty > 0 ? "Long" : "Short"} · ${Math.abs(position.data.qty)} contracts at ${money(position.data.entry_price)}`)}</T>}
-      <Button kind="ghost" onPress={() => setRevision((value) => value + 1)}>Refresh</Button>
+      ) : tab === "Trades" ? (
+        trades.length ? <Col gap={6}>{trades.map((trade) => <Row key={trade.trade_id} style={{ justifyContent: "space-between" }}>
+          <T family="mono" size={11} color={trade.taker_side === "Buy" ? colors.up : colors.dn}>{trade.taker_side} · {money(trade.price)}</T>
+          <T family="mono" size={11}>{trade.quantity}</T>
+        </Row>)}</Col> : <T size={12} color={colors.mu}>Waiting for live trades…</T>
+      ) : <Col gap={8}>
+        <Row gap={8}><CoinIcon asset={market.pair.split("/")[1]} size={22} /><T size={12}>Quote currency · {market.pair.split("/")[1] ?? "—"}</T></Row>
+        <T size={12}>{position.error || (position.data === undefined ? "Loading position…" : position.data === null ? "No open position." :
+          `${position.data.qty > 0 ? "Long" : "Short"} · ${Math.abs(position.data.qty)} contracts at ${money(position.data.entry_price)}`)}</T>
+        <Button kind="ghost" onPress={() => setRevision((value) => value + 1)}>Refresh</Button>
+      </Col>}
       <Modal transparent animationType="slide" visible={settings} onRequestClose={() => setSettings(false)}>
         <View style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "#0008", padding: 12 }}>
           <Card>
@@ -159,7 +209,7 @@ export function MarketDetail({ market, token, quote, liveDepth, favorite, toggle
               <Button kind={average ? "primary" : "ghost"} style={{ flex: 1 }} onPress={() => setAverage(!average)}>Moving average</Button>
               <Button kind={volume ? "primary" : "ghost"} style={{ flex: 1 }} onPress={() => setVolume(!volume)}>Volume</Button>
             </Row>
-            <Button onPress={() => setSettings(false)}>Done</Button>
+            <Button onPress={() => setSettings(false)}>Apply</Button>
           </Card>
         </View>
       </Modal>
