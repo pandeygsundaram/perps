@@ -5,7 +5,7 @@ import { Button, Col, Row, Screen, T, fonts } from "./components";
 import { request } from "./api";
 import { useTheme } from "./theme";
 
-export function SignIn(p: { register: boolean; signedIn: (token: string) => void; openAuth: (create: boolean) => void; back: () => void }) {
+export function SignIn(p: { register: boolean; signedIn: (token: string, email: string) => void; openAuth: (create: boolean) => void; back: () => void }) {
   const { colors: c } = useTheme();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -31,7 +31,7 @@ export function SignIn(p: { register: boolean; signedIn: (token: string) => void
         },
       );
       if (!token) throw new Error("The server did not return a session.");
-      p.signedIn(token);
+      p.signedIn(token, email.trim());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to connect to Nova.");
     } finally {

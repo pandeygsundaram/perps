@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, BackHandler, Image, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, BackHandler, Image, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View, useColorScheme } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useFonts } from "expo-font";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -13,6 +13,7 @@ import { MarketDetail, MarketList, useMarketStream } from "./src/Markets";
 import { Onboarding } from "./src/Onboarding";
 import { OrderTicket } from "./src/OrderTicket";
 import { PriceChart } from "./src/PriceChart";
+import { SignupSetup } from "./src/SignupSetup";
 import { SignIn } from "./src/SignIn";
 import { palettes, ThemeContext, ThemeMode, useTheme } from "./src/theme";
 import { useApi } from "./src/useApi";
@@ -65,13 +66,15 @@ export default function App() {
     IBMPlexMono_500Medium: require("./assets/fonts/IBMPlexMono-500.ttf"),
     IBMPlexMono_600SemiBold: require("./assets/fonts/IBMPlexMono-600.ttf"),
   });
-  const [mode, setMode] = useState<ThemeMode>("dark");
+  const systemScheme = useColorScheme();
+  const [mode, setMode] = useState<ThemeMode>(systemScheme === "light" ? "light" : "dark");
   const [ready, setReady] = useState(false);
   const [entry, setEntry] = useState<"Splash" | "Tour" | "Auth">("Splash");
   const [onboarded, setOnboarded] = useState(false);
   const [register, setRegister] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [replay, setReplay] = useState(false);
+  const [setupEmail, setSetupEmail] = useState<string | null>(null);
   const colors = palettes[mode];
 
   useEffect(() => {
@@ -113,6 +116,11 @@ export default function App() {
           {fontError ? <T>Unable to load the bundled fonts. Restart the app to retry.</T> :
             !loaded || !ready ? <ActivityIndicator style={{ flex: 1 }} color={colors.pr} /> :
             !token && entry === "Tour" ? <Onboarding onComplete={finishTour} /> :
+            token && setupEmail ? <SignupSetup email={setupEmail} finish={() => setSetupEmail(null)} back={() => {
+              setSetupEmail(null);
+              setToken(null);
+              openAuth(false);
+            }} /> :
             token ? (
               <>
                 <View style={{ flex: 1, display: replay ? "none" : "flex" }}>
@@ -126,7 +134,10 @@ export default function App() {
             ) :
             entry === "Auth" ? (
               <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-                <SignIn {...{ register, openAuth }} signedIn={setToken} back={() => setEntry("Splash")} />
+                <SignIn {...{ register, openAuth }} signedIn={(session, email) => {
+                  setSetupEmail(register ? email : null);
+                  setToken(session);
+                }} back={() => setEntry("Splash")} />
               </KeyboardAvoidingView>
             ) : <Entry onStart={() => onboarded ? openAuth(true) : setEntry("Tour")} onLogin={() => openAuth(false)} />}
         </SafeAreaView>

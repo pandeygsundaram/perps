@@ -1,4 +1,4 @@
-import React, { PropsWithChildren, useState } from "react";
+import React, { PropsWithChildren, useId, useState } from "react";
 import {
   Pressable,
   ScrollView,
@@ -10,6 +10,7 @@ import {
   ViewStyle,
   useWindowDimensions,
 } from "react-native";
+import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { useTheme, tint } from "./theme";
 
 export const fonts = {
@@ -95,6 +96,7 @@ export function Button({
   large?: boolean;
 }>) {
   const { colors: c } = useTheme();
+  const gradient = useId().replace(/[^a-zA-Z0-9]/g, "");
   const bg =
     kind === "primary"
       ? c.pr
@@ -105,7 +107,7 @@ export function Button({
           : "transparent";
   const fg =
     kind === "primary"
-      ? c.pt
+      ? "#fff8f2"
       : kind === "buy"
         ? c.buyt
         : kind === "sell"
@@ -121,6 +123,7 @@ export function Button({
         {
           minHeight: large ? 54 : 52,
           borderRadius: 26,
+          overflow: "hidden",
           justifyContent: "center",
           alignItems: "center",
           backgroundColor: bg,
@@ -131,6 +134,17 @@ export function Button({
         style,
       ]}
     >
+      {kind === "primary" && (
+        <Svg pointerEvents="none" style={StyleSheet.absoluteFill} width="100%" height="100%">
+          <Defs>
+            <LinearGradient id={gradient} x1="0%" y1="0%" x2="0%" y2="100%">
+              <Stop offset="0%" stopColor="#ff8f62" />
+              <Stop offset="100%" stopColor="#fa5b28" />
+            </LinearGradient>
+          </Defs>
+          <Rect width="100%" height="100%" fill={`url(#${gradient})`} />
+        </Svg>
+      )}
       <T size={large ? 17 : 16} family="heading" weight={500} color={fg}>
         {children}
       </T>
