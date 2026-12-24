@@ -43,6 +43,32 @@ the price feed and WebSocket relay. The default markets are BTCUSDT, SOLUSDC,
 and ETHUSDT. The price feed subscribes to the Binance USDⓈ-M market endpoint.
 [Binance WebSocket documentation](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Connect)
 
+## Nova clients
+
+The [Next.js website and terminal](apps/frontend) and [Expo mobile app](apps/mobile)
+use the public Perps REST and WebSocket endpoints by default.
+
+Run the website with:
+
+```sh
+cd apps/frontend
+npm ci
+npm run dev
+```
+
+Run the mobile app with:
+
+```sh
+cd apps/mobile
+npm ci
+npx expo start --go --lan
+```
+
+Set the Vercel root directory to `apps/frontend`. For local backend development,
+set `API_INTERNAL_URL` and `NEXT_PUBLIC_WS_BASE_URL` for the website, or
+`EXPO_PUBLIC_API_BASE_URL` and `EXPO_PUBLIC_WS_BASE_URL` for Expo. Use addresses
+reachable from the phone when testing on a physical device.
+
 ## API
 
 The route definitions are in [api-server/src/app.rs](api-server/src/app.rs),
